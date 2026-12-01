@@ -686,7 +686,10 @@ static void *opener(void *u) {
         int rv = 0, ra = 0;
         if (want_v && !threaded) rv = open_demux(&P.dx[0], s->video_url, s->video_size, true, false);
         if (s->audio_url) ra = open_demux(&P.dx[1], s->audio_url, s->audio_size, true, false);
+        double ta = SDL_GetTicks() / 1000.0 - t0;
         if (threaded) { pthread_join(th, NULL); rv = po.result; }
+        double tv = SDL_GetTicks() / 1000.0 - t0;
+        if (tv > 2.0 || ta > 2.0) Log_msg("slow open: sound ready after %.2fs, picture after %.2fs (%s)", ta, tv, tv > ta + 1 ? "the video server answered late" : "both slow: network");
         r = rv < 0 ? rv : ra;
         if (r < 0) Log_msg("parallel open: video %d audio %d", rv, ra);
     }

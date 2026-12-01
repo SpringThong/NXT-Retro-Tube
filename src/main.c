@@ -180,6 +180,7 @@ static struct {
     /* playback */
     VideoItem cur; bool hasCur;
     StreamInfo stream; bool streamReady; int resolveJob; char watchErr[160];
+    bool extrasPending; Uint32 extrasSince;    /* like state / SponsorBlock / subtitles: after the video opened */
     VideoList queue; int qpos;
     bool panelDirect;   /* the open panel came from a button beside the player, not from the SELECT menu */
     int btnSel;   /* watch page, focus 2: 0 follow, 1 later, 2 download, 3 quality, 4 speed */
@@ -407,7 +408,7 @@ static void start_player(double start, bool keep_position) {
     src.start = start;
     src.duration_hint = A.cur.duration;
     A.endedHandled = false;
-    if (keep_position) Player_switchVideo(&src); else { Player_open(&src); subs_restart(); }
+    if (keep_position) Player_switchVideo(&src); else { Player_open(&src); if (!A.extrasPending) subs_restart(); }
     Player_setSpeed(SPEEDS[A.speedIx]);
 }
 /* where to start: your own spot on this handheld, else where your Google account stopped (phone, web, TV) */
@@ -433,9 +434,10 @@ static void open_video(const VideoItem *v, const VideoList *from, int index) {
     if (A.resolveJob) { Yt_forget(A.resolveJob); A.resolveJob = 0; }
     A.cur = *v; A.hasCur = true; A.watchErr[0] = 0;
     A.abA = A.abB = -1; A.sponsorDone = 0; A.keyLock = false;
-    if (Account_signedIn() && !K.enabled && !v->live) Account_likeStateFetch(v->id);
+    /* like state, SponsorBlock and subtitles wait until the picture is up (2.8.2): their HTTPS
+     * handshakes (and a yt-dlp start for subtitles) no longer slow the video being opened */
+    A.extrasPending = !v->live; A.extrasSince = SDL_GetTicks();
     Preview_set(NULL, NULL);
-    if (S.sponsor && !v->live) Sponsor_fetch(v->id);
     if (from && from != &A.queue) {
         VideoList_copy(&A.queue, from);
         if (A.moreJob) { Yt_forget(A.moreJob); A.moreJob = 0; }
@@ -4189,6 +4191,15 @@ static void update(void) {
     if (A.screen == SC_HOME && A.focus == 0) {
         Feed *f = &A.feed[A.tab];
         if (f->list.count && A.sel / GCOLS >= (f->list.count - 1) / GCOLS - 1 && !feed_busy(f) && !f->exhausted && !f->err[0]) request_page(A.tab, true);
+    }
+    if (A.extrasPending && A.hasCur) {
+        bool up = st.state == PS_PLAYING || st.state == PS_PAUSED || st.state == PS_ENDED || st.state == PS_ERROR;
+        if (up || now - A.extrasSince > 10000) {
+            A.extrasPending = false;
+            if (Account_signedIn() && !K.enabled) Account_likeStateFetch(A.cur.id);
+            if (S.sponsor) Sponsor_fetch(A.cur.id);
+            subs_restart();
+        }
     }
     /* Prefetch (2.8.1): get the links of
      *   - the video under the cursor once it rests 0.4 s, wherever it is, also while a video plays
