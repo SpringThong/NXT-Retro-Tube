@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define APP_NAME "NXT Retro Tube"
-#define APP_VERSION "2.8.4"
+#define APP_VERSION "2.8.4b"
 #define ACC_SEND_HISTORY 1
 /* scanout.c: direct panel output (Smart Pro S, when SDL cannot open the panel) */
 bool Scanout_open(int *lw, int *lh);
@@ -298,7 +298,9 @@ void Account_watchTime(const char *id, double pos, double dur, bool paused);
 void Account_watchEnd(const char *id, double pos, double dur);   /* closing report (2.8.4) */
 void Account_tick(Uint32 now);                                    /* history check when due (2.8.4) */
 bool Account_historyNews(char *out, size_t n);                    /* a history check result to show once */
-void Account_flush(void);                                         /* let queued reports go out before quitting */
+void Account_flush(void);
+bool Account_historyQuickTest(const char ids[][16], const int *lens, int n);   /* 2.8.4b: try the four ways at once */
+int Account_historyQuickState(char *msg, size_t n);   /* 0 idle, 1 running, 2 done */                                         /* let queued reports go out before quitting */
 void Account_like(const char *id, bool on);
 void Account_likeStateFetch(const char *id);
 int Account_likeState(const char *id);

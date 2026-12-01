@@ -116,7 +116,7 @@ typedef struct {
 } Feed;
 
 enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_BALANCE, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_YTDLP_AUTO, SET_HWDEC, SET_NEWBADGE, SET_AUTODL, SET_HOME,
-       SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE, SET_YTDLP, SET_YTDLP_BACK,
+       SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE, SET_YTDLP, SET_YTDLP_BACK, SET_HISTEST,
        SET_CACHE, SET_HISTORY, SET_SEARCHES, SET_VERSION, SET_ABOUT, SET_ICON, SET_COUNT };
 #ifdef NXT_TUBE_ROM_NXREDUX
 #define SET_ROWS SET_COUNT          /* Tools-menu icon: NX Redux launcher only */
@@ -129,7 +129,7 @@ enum { G_ACCOUNT, G_PLAY, G_AUDIO, G_SUBS, G_UI, G_STORAGE, G_SYSTEM, G_KIDS, G_
 static const char *GROUP_LABEL[G_N] = {"Tài khoản & kênh", "Phát video", "Âm thanh", "Phụ đề", "Giao diện", "Tải về & bộ nhớ", "Pin, phím & hệ thống", "Chế độ trẻ em", "Cập nhật & giới thiệu", "Hướng dẫn phím"};
 static const char *GROUP_ICON[G_N] = {"users", "play", "headphones", "captions", "sliders-horizontal", "download", "gauge", "house", "thumbs-up", "list-video"};
 static const int GROUP_ROWS[G_N][8] = {
-    {SET_ACCOUNT, SET_ACCHIST, SET_LOUNGE, SET_IMPORT, SET_NEWBADGE, SET_AUTODL, -1},
+    {SET_ACCOUNT, SET_ACCHIST, SET_HISTEST, SET_LOUNGE, SET_IMPORT, SET_NEWBADGE, SET_AUTODL, -1},
     {SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_FPS60, SET_HWDEC, SET_SPONSOR, SET_SLEEP_ACT, -1},
     {SET_AUDIO, SET_BOTTOM, SET_EQ, SET_BOOST, SET_BALANCE, SET_VOICE, SET_AVSYNC, -1},
     {SET_SUBS, SET_SUBLANG, SET_SUBSIZE, -1},
@@ -1609,6 +1609,22 @@ static void setting_action(int row) {
             if (st == YTDLP_CHECKING || st == YTDLP_DOWNLOADING || st == YTDLP_TESTING) { toast("%s", Ytdlp_message()); return; }
             Ytdlp_checkNow(); toast("Đang kiểm tra yt-dlp mới…"); return;
         }
+        case SET_HISTEST: {
+            char m[220]; int st = Account_historyQuickState(m, sizeof(m));
+            if (!Account_signedIn()) { toast("Đăng nhập Google trước (dòng Tài khoản Google ở trên)"); return; }
+            if (st == 1) { toast("%s", m); return; }
+            static char ids[48][16]; static int lens[48]; int n = 0;
+            const VideoList *ls[4] = {&A.feed[A.tab].list, &A.queue, &A.found, &A.feed[0].list};
+            for (int l = 0; l < 4; l++) for (int i = 0; i < ls[l]->count && n < 48; i++) {
+                const VideoItem *v = &ls[l]->items[i];
+                if (v->live || strlen(v->id) != 11 || (v->duration > 0 && v->duration < 60)) continue;
+                bool dup = false; for (int k = 0; k < n; k++) if (!strcmp(ids[k], v->id)) dup = true;
+                if (!dup) { snprintf(ids[n], 16, "%s", v->id); lens[n] = v->duration; n++; }
+            }
+            if (!n) { toast("Mở trang chủ (hoặc tìm kiếm) để có vài video rồi thử lại"); return; }
+            if (Account_historyQuickTest((const char (*)[16])ids, lens, n)) toast("Bắt đầu thử 4 cách · khoảng 3–4 phút, cứ dùng app bình thường");
+            return;
+        }
         case SET_YTDLP_BACK: {
             const char *pv = Ytdlp_prevVersion();
             if (!pv) { toast("Chưa có bản yt-dlp trước để quay về"); return; }
@@ -2684,6 +2700,13 @@ static void setting_text(int row, char *label, size_t ln, char *value, size_t vn
             else if (st == YTDLP_CHECKING || st == YTDLP_TESTING) snprintf(value, vn, "%s", "…");
             else snprintf(value, vn, "%s", Ytdlp_version());
             snprintf(note, nn, "%s", st == YTDLP_IDLE ? T("Phần đọc video YouTube · bấm A để kiểm tra bản mới ngay") : Ytdlp_message());
+            break;
+        }
+        case SET_HISTEST: {
+            char m[220]; int st = Account_historyQuickState(m, sizeof(m));
+            snprintf(label, ln, "%s", T("Thử gửi lịch sử xem (nhanh)"));
+            snprintf(value, vn, "%s", st == 1 ? "…" : st == 2 ? T("Xong") : T("Thử"));
+            snprintf(note, nn, "%s", st ? m : T("Thử cùng lúc 4 cách gửi lịch sử xem lên tài khoản Google với 4 video chưa xem, khoảng 3–4 phút · cách nào được thì dùng luôn"));
             break;
         }
         case SET_YTDLP_BACK: {
