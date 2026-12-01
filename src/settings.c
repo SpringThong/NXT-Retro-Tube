@@ -37,6 +37,7 @@ void Settings_load(void) {
         if (json_object_has_value(o, "vfill")) S.vfill = json_object_get_boolean(o, "vfill") == 1;
         if (json_object_has_value(o, "ota_auto")) S.ota_auto = json_object_get_boolean(o, "ota_auto") == 1;
         if (json_object_has_value(o, "ytdlp_auto")) S.ytdlp_auto = json_object_get_boolean(o, "ytdlp_auto") == 1;
+        if (json_object_has_value(o, "hwdec")) S.hwdec = json_object_get_boolean(o, "hwdec") == 1;
         if (json_object_has_value(o, "sub_mode")) S.sub_mode = (int)json_object_get_number(o, "sub_mode");
         if (json_object_has_value(o, "sub_size")) S.sub_size = (int)json_object_get_number(o, "sub_size");
         if (json_object_has_value(o, "theme")) S.theme = (int)json_object_get_number(o, "theme");
@@ -88,6 +89,7 @@ void Settings_save(void) {
     json_object_set_boolean(o, "bottom_dac", S.bottom_dac);
     json_object_set_boolean(o, "ota_auto", S.ota_auto);
     json_object_set_boolean(o, "ytdlp_auto", S.ytdlp_auto);
+    json_object_set_boolean(o, "hwdec", S.hwdec);
     json_object_set_boolean(o, "sleep_pause", S.sleep_pause);
     json_object_set_boolean(o, "fps60", S.fps60);
     json_object_set_boolean(o, "vfill", S.vfill);

@@ -115,7 +115,7 @@ typedef struct {
     char err[160];
 } Feed;
 
-enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_BALANCE, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_YTDLP_AUTO, SET_NEWBADGE, SET_AUTODL, SET_HOME,
+enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_BALANCE, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_YTDLP_AUTO, SET_HWDEC, SET_NEWBADGE, SET_AUTODL, SET_HOME,
        SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE, SET_YTDLP, SET_YTDLP_BACK,
        SET_CACHE, SET_HISTORY, SET_SEARCHES, SET_VERSION, SET_ABOUT, SET_ICON, SET_COUNT };
 #ifdef NXT_TUBE_ROM_NXREDUX
@@ -130,7 +130,7 @@ static const char *GROUP_LABEL[G_N] = {"Tài khoản & kênh", "Phát video", "�
 static const char *GROUP_ICON[G_N] = {"users", "play", "headphones", "captions", "sliders-horizontal", "download", "gauge", "house", "thumbs-up", "list-video"};
 static const int GROUP_ROWS[G_N][8] = {
     {SET_ACCOUNT, SET_ACCHIST, SET_LOUNGE, SET_IMPORT, SET_NEWBADGE, SET_AUTODL, -1},
-    {SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_FPS60, SET_SPONSOR, SET_SLEEP_ACT, -1},
+    {SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_FPS60, SET_HWDEC, SET_SPONSOR, SET_SLEEP_ACT, -1},
     {SET_AUDIO, SET_BOTTOM, SET_EQ, SET_BOOST, SET_BALANCE, SET_VOICE, SET_AVSYNC, -1},
     {SET_SUBS, SET_SUBLANG, SET_SUBSIZE, -1},
     {SET_LANG, SET_THEME, SET_CUSTOM, SET_HOME, SET_TELEX, -1},
@@ -140,9 +140,15 @@ static const int GROUP_ROWS[G_N][8] = {
     {SET_UPDATE, SET_OTA_AUTO, SET_YTDLP, SET_YTDLP_AUTO, SET_YTDLP_BACK, SET_VERSION, SET_ABOUT, -1},
     {-1},   /* G_HELP: a page of its own */
 };
+/* the hardware video decoder exists only on the A133 TrimUI firmwares (Brick / Brick Pro) */
+#if defined(NXT_TUBE_ROM_NXREDUX) || defined(NXT_TUBE_ROM_NEXTUI) || (defined(NXT_TUBE_ROM_STOCK) && !defined(NXT_TUBE_DEV_TG5050))
+#define HWDEC_ROW 1
+#else
+#define HWDEC_ROW 0
+#endif
 static int group_rows(int g, int *ids) {
     int n = 0;
-    for (int i = 0; i < 8 && GROUP_ROWS[g][i] >= 0; i++) { if (GROUP_ROWS[g][i] >= SET_ROWS) continue; ids[n++] = GROUP_ROWS[g][i]; }
+    for (int i = 0; i < 8 && GROUP_ROWS[g][i] >= 0; i++) { if (GROUP_ROWS[g][i] >= SET_ROWS || (GROUP_ROWS[g][i] == SET_HWDEC && !HWDEC_ROW)) continue; ids[n++] = GROUP_ROWS[g][i]; }
     return n;
 }
 static bool row_cyclic(int id) { return id <= SET_HOME; }
@@ -180,7 +186,9 @@ static struct {
     /* playback */
     VideoItem cur; bool hasCur;
     StreamInfo stream; bool streamReady; int resolveJob; char watchErr[160];
-    bool extrasPending; Uint32 extrasSince;    /* like state / SponsorBlock / subtitles: after the video opened */
+    bool extrasPending; Uint32 extrasSince;
+    bool hwCrashToast;
+    bool force720;                             /* this video moved from 1080p60 to 720p60 because the device could not keep up */    /* like state / SponsorBlock / subtitles: after the video opened */
     VideoList queue; int qpos;
     bool panelDirect;   /* the open panel came from a button beside the player, not from the SELECT menu */
     int btnSel;   /* watch page, focus 2: 0 follow, 1 later, 2 download, 3 quality, 4 speed */
@@ -302,6 +310,7 @@ static int pick_video(void) {
 #endif
     /* CPU drawing (Smart Pro S stock): at most 720p, 30 fps when there is a choice */
     if (sps_scan) { if (want > 720) want = 720; allow60 = !strcmp(q, "720p60"); }
+    if (A.force720 && want > 720) { want = 720; allow60 = true; }      /* 1080p 50/60 kept overloading: 720p60 for this video (2.8.3) */
     if (saver_active()) { if (want > 480) want = 480; allow60 = false; }   /* low battery: cool and long-lasting */
     int best = -1, best_key = -1;
     for (int i = 0; i < s->nvideo; i++) {
@@ -427,7 +436,7 @@ static double resume_at(const VideoItem *v) {
 static void open_video(const VideoItem *v, const VideoList *from, int index) {
     if (!Kids_allowed(v)) { toast("Chế độ trẻ em: video này không được xem"); return; }
     if (K.enabled && Kids_lockReason()) { A.kidsLock = Kids_lockReason(); return; }
-    A.seekPending = false; zoom_reset();
+    A.seekPending = false; zoom_reset(); A.force720 = false;
     save_history();
     Player_close(); Subs_close(); A.subOverride = 0;
     StreamInfo_free(&A.stream); A.streamReady = false;
@@ -1416,7 +1425,7 @@ static void panel_key(Key k) {
     else if ((k == K_LEFT || k == K_RIGHT) && A.panel == PANEL_OPTIONS && opt_id(A.panelSel) == OPT_REPEAT) A.repeat = (A.repeat + 4 + (k == K_LEFT ? -1 : 1)) % 4;
     else if (k == K_A) {
         if (A.panel == PANEL_QUALITY) {
-            if (A.panelSel != A.quality) { A.quality = A.panelSel; Store_setQuality(QUALITY_ID[A.quality]); Store_save(); if (A.streamReady) start_player(0, true); }
+            if (A.panelSel != A.quality || A.force720) { A.force720 = false; A.quality = A.panelSel; Store_setQuality(QUALITY_ID[A.quality]); Store_save(); if (A.streamReady) start_player(0, true); }
             A.panel = PANEL_NONE;
         } else if (A.panel == PANEL_SPEED) { A.speedIx = A.panelSel; Player_setSpeed(SPEEDS[A.speedIx]); A.panel = PANEL_NONE; }
         else run_option(A.panelSel);
@@ -1506,6 +1515,7 @@ static void setting_change(int row, int dir) {
         case SET_OTA_AUTO: S.ota_auto = !S.ota_auto; break;
         case SET_YTDLP_AUTO: S.ytdlp_auto = !S.ytdlp_auto; break;
         case SET_FPS60: S.fps60 = !S.fps60; Player_setFull60(S.fps60); break;
+        case SET_HWDEC: S.hwdec = !S.hwdec; Player_setHwDecode(S.hwdec); if (A.hasCur && A.streamReady) start_player(0, true); break;
         case SET_SLEEP_ACT: S.sleep_pause = !S.sleep_pause; break;
         case SET_TELEX: S.telex = !S.telex; A.telexOff = !S.telex; break;
         case SET_AVSYNC: S.av_offset_ms += dir * 20; if (S.av_offset_ms > 400) S.av_offset_ms = 400; if (S.av_offset_ms < -400) S.av_offset_ms = -400; Player_setAvOffset(S.av_offset_ms); break;
@@ -2659,6 +2669,8 @@ static void setting_text(int row, char *label, size_t ln, char *value, size_t vn
         case SET_CACHE: snprintf(label, ln, "%s", T("Xóa bộ nhớ đệm")); snprintf(value, vn, "%s", "A"); snprintf(note, nn, "%s", T("Ảnh thu nhỏ và danh sách đã lưu")); break;
         case SET_HISTORY: snprintf(label, ln, "%s", T("Xóa lịch sử xem")); snprintf(value, vn, "%s", "A"); snprintf(note, nn, "%s", T("Bấm A hai lần để xác nhận")); break;
         case SET_SEARCHES: snprintf(label, ln, "%s", T("Xóa lịch sử tìm kiếm")); snprintf(value, vn, "%s", "A"); snprintf(note, nn, "%s", T("Bấm A hai lần để xác nhận")); break;
+        case SET_HWDEC: snprintf(label, ln, "%s", T("Giải mã phần cứng (thử nghiệm)")); snprintf(value, vn, "%s", T(onoff[S.hwdec]));
+            snprintf(note, nn, "%s", T("Dùng bộ giải mã video riêng của chip (A133) cho H.264: 1080p60 nhẹ máy hơn · lỗi thì tự quay về cách cũ")); break;
         case SET_FPS60: snprintf(label, ln, "%s", T("60 hình/giây thật (thử nghiệm)")); snprintf(value, vn, "%s", T(onoff[S.fps60]));
             snprintf(note, nn, "%s", T("Video 60 hình hiện đủ 60 hình: mượt hơn nhưng máy nóng và tốn pin hơn. Máy theo không kịp thì tự lùi về ~30 hình. Tắt: mát máy (mặc định).")); break;
         case SET_SLEEP_ACT: snprintf(label, ln, "%s", T("Khi hết giờ hẹn")); snprintf(value, vn, "%s", S.sleep_pause ? T("Dừng phát") : T("Thoát app"));
@@ -4061,6 +4073,7 @@ static void login_poll(void) {
     A.loginState = st;
 }
 static void update(void) {
+    if (A.hwCrashToast) { A.hwCrashToast = false; toast("Giải mã phần cứng làm app dừng lần trước · đã tắt (Cài đặt › Phát video)"); }
     poll_jobs();
     login_poll();
     stream_retry();
@@ -4191,6 +4204,15 @@ static void update(void) {
     if (A.screen == SC_HOME && A.focus == 0) {
         Feed *f = &A.feed[A.tab];
         if (f->list.count && A.sel / GCOLS >= (f->list.count - 1) / GCOLS - 1 && !feed_busy(f) && !f->exhausted && !f->err[0]) request_page(A.tab, true);
+    }
+    if (Player_takeOverload() && A.hasCur && A.streamReady && !A.localPlayback && !A.force720) {
+        A.force720 = true;
+        int vi = pick_video();
+        if (vi >= 0 && A.stream.video[vi].height <= 720) {
+            Log_msg("1080p at 50/60 fps is too heavy for this device: %dp%d for this video", A.stream.video[vi].height, (int)A.stream.video[vi].fps);
+            toast("1080p 60 hình quá nặng cho máy · chuyển %dp%s cho mượt (chọn lại trong Chất lượng)", A.stream.video[vi].height, A.stream.video[vi].fps > 30 ? "60" : "");
+            start_player(0, true);
+        }
     }
     if (A.extrasPending && A.hasCur) {
         bool up = st.state == PS_PLAYING || st.state == PS_PAUSED || st.state == PS_ENDED || st.state == PS_ERROR;
@@ -4412,6 +4434,8 @@ int main(int argc, char **argv) {
     unsetenv("LD_PRELOAD");        /* muOS preloads its SDL overlay hooks: keep them out of the helpers */
 #endif
     Player_init(S.audio_out);
+    if (S.hwdec && Player_hwCrashed()) { S.hwdec = false; Settings_save(); Log_msg("hardware decoder: the last start stopped inside it, turned off"); A.hwCrashToast = true; }
+    Player_setHwDecode(S.hwdec && HWDEC_ROW);
     Player_setFull60(S.fps60);
     Player_setBoost(S.boost, S.voice); Player_setBalance(S.balance);
     Player_setEq(S.eq);

@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define APP_NAME "NXT Retro Tube"
-#define APP_VERSION "2.8.2"
+#define APP_VERSION "2.8.3"
 #define ACC_SEND_HISTORY 1
 /* scanout.c: direct panel output (Smart Pro S, when SDL cannot open the panel) */
 bool Scanout_open(int *lw, int *lh);
@@ -150,6 +150,9 @@ bool Yt_cachedStream(const char *id, StreamInfo *out); /* fresh resolve cache */
 bool Yt_isResolving(const char *id);
 bool Yt_hasStream(const char *id);
 void Player_setBalance(int balance);                /* -100 left … +100 right */
+void Player_setHwDecode(bool on);                   /* A133 hardware H.264 decoder (2.8.3, test) */
+bool Player_hwCrashed(void);                        /* the last start died in the hardware decoder */
+bool Player_takeOverload(void);                     /* 1080p 50/60 fps keeps overloading: move to 720p60 */
 void Yt_note429(const char *where);                 /* YouTube said "Too Many Requests" */
 bool Yt_throttled(void);                            /* backing off after a 429: no background requests */
 void Yt_setQuiet(bool decoding);                    /* a video decodes: background resolves stay off yt-dlp */
@@ -267,7 +270,7 @@ int AudioRoute_setBottom(bool host);
 /* settings.c */
 #define KM_COUNT 10
 typedef struct { int lang, av_offset_ms, audio_out, home_mode, dac_volume; bool autoplay, prefetch, telex, bottom_dac; int keymap[KM_COUNT];
-                 int sub_mode, sub_size; char sub_lang[16]; bool ota_auto, sleep_pause, fps60, vfill, ytdlp_auto;   /* vfill: full screen video zoomed to fill the panel (2.8) */
+                 int sub_mode, sub_size; char sub_lang[16]; bool ota_auto, sleep_pause, fps60, vfill, ytdlp_auto, hwdec;   /* vfill: full screen video zoomed to fill the panel (2.8) */
                  /* 2.3.10 */
                  int theme;                 /* palette preset */
                  char app_title[40];        /* shown top-left instead of "NXT Retro Tube" when set */
