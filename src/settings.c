@@ -44,6 +44,7 @@ void Settings_load(void) {
         if (json_object_has_value(o, "status_hide")) S.status_hide = (unsigned)json_object_get_number(o, "status_hide");
         if (json_object_has_value(o, "sponsor")) S.sponsor = (int)json_object_get_number(o, "sponsor");
         if (json_object_has_value(o, "boost")) S.boost = (int)json_object_get_number(o, "boost");
+        if (json_object_has_value(o, "balance")) S.balance = (int)json_object_get_number(o, "balance");
         if (json_object_has_value(o, "voice")) S.voice = json_object_get_boolean(o, "voice") == 1;
         if (json_object_has_value(o, "saver")) S.saver = json_object_get_boolean(o, "saver") == 1;
         if (json_object_has_value(o, "autodl")) S.autodl = json_object_get_boolean(o, "autodl") == 1;
@@ -70,7 +71,8 @@ void Settings_load(void) {
     if (S.av_offset_ms < -400 || S.av_offset_ms > 400) S.av_offset_ms = 0;
     if (S.theme < 0 || S.theme > 5) S.theme = 0;
     if (S.sponsor < 0 || S.sponsor > 2) S.sponsor = 0;
-    if (S.boost < 0 || S.boost > 3) S.boost = 0;
+    if (S.boost < 0 || S.boost > 6) S.boost = 0;
+    if (S.balance < -100 || S.balance > 100) S.balance = 0;
     if (S.eq < 0 || S.eq > 5) S.eq = 0;
 }
 void Settings_save(void) {
@@ -99,6 +101,7 @@ void Settings_save(void) {
     json_object_set_number(o, "status_hide", S.status_hide);
     json_object_set_number(o, "sponsor", S.sponsor);
     json_object_set_number(o, "boost", S.boost);
+    json_object_set_number(o, "balance", S.balance);
     json_object_set_boolean(o, "voice", S.voice);
     json_object_set_boolean(o, "saver", S.saver);
     json_object_set_boolean(o, "autodl", S.autodl);

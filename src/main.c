@@ -115,7 +115,7 @@ typedef struct {
     char err[160];
 } Feed;
 
-enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_YTDLP_AUTO, SET_NEWBADGE, SET_AUTODL, SET_HOME,
+enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_BALANCE, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_YTDLP_AUTO, SET_NEWBADGE, SET_AUTODL, SET_HOME,
        SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE, SET_YTDLP, SET_YTDLP_BACK,
        SET_CACHE, SET_HISTORY, SET_SEARCHES, SET_VERSION, SET_ABOUT, SET_ICON, SET_COUNT };
 #ifdef NXT_TUBE_ROM_NXREDUX
@@ -131,7 +131,7 @@ static const char *GROUP_ICON[G_N] = {"users", "play", "headphones", "captions",
 static const int GROUP_ROWS[G_N][8] = {
     {SET_ACCOUNT, SET_ACCHIST, SET_LOUNGE, SET_IMPORT, SET_NEWBADGE, SET_AUTODL, -1},
     {SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_FPS60, SET_SPONSOR, SET_SLEEP_ACT, -1},
-    {SET_AUDIO, SET_BOTTOM, SET_EQ, SET_BOOST, SET_VOICE, SET_AVSYNC, -1},
+    {SET_AUDIO, SET_BOTTOM, SET_EQ, SET_BOOST, SET_BALANCE, SET_VOICE, SET_AVSYNC, -1},
     {SET_SUBS, SET_SUBLANG, SET_SUBSIZE, -1},
     {SET_LANG, SET_THEME, SET_CUSTOM, SET_HOME, SET_TELEX, -1},
     {SET_EXPORT, SET_CACHE, SET_HISTORY, SET_SEARCHES, -1},
@@ -1328,7 +1328,7 @@ static void run_opt(int id) {
             } else { A.abA = A.abB = -1; toast("Đã tắt lặp đoạn A–B"); }
             break;
         case OPT_CHAPTERS: open_panel(PANEL_CHAPTERS); return;
-        case OPT_BOOST: S.boost = (S.boost + 1) % 4; Player_setBoost(S.boost, S.voice); Settings_save(); toast("Tăng âm lượng: %d%%", 100 + 50 * S.boost); break;
+        case OPT_BOOST: S.boost = (S.boost + 1) % 7; Player_setBoost(S.boost, S.voice); Settings_save(); toast("Tăng âm lượng: %d%%", 100 + 50 * S.boost); break;
         case OPT_LOCK: A.keyLock = true; A.lockTaps = 0; A.panel = PANEL_NONE; toast("Đã khóa phím · bấm SELECT 3 lần để mở"); return;
         case OPT_MUSIC: {
             bool on = strcmp(QUALITY_ID[A.quality], "audio");
@@ -1409,7 +1409,7 @@ static void panel_key(Key k) {
     if (k == K_UP) { do A.panelSel = (A.panelSel + count - 1) % count; while (A.panel == PANEL_QUALITY && !quality_available(A.panelSel)); }
     else if (k == K_DOWN) { do A.panelSel = (A.panelSel + 1) % count; while (A.panel == PANEL_QUALITY && !quality_available(A.panelSel)); }
     else if ((k == K_LEFT || k == K_RIGHT) && A.panel == PANEL_OPTIONS && opt_id(A.panelSel) == OPT_BOOST) {
-        S.boost = (S.boost + 4 + (k == K_LEFT ? -1 : 1)) % 4; Player_setBoost(S.boost, S.voice); Settings_save();
+        S.boost = (S.boost + 7 + (k == K_LEFT ? -1 : 1)) % 7; Player_setBoost(S.boost, S.voice); Settings_save();
     }
     else if ((k == K_LEFT || k == K_RIGHT) && A.panel == PANEL_OPTIONS && opt_id(A.panelSel) == OPT_REPEAT) A.repeat = (A.repeat + 4 + (k == K_LEFT ? -1 : 1)) % 4;
     else if (k == K_A) {
@@ -1521,8 +1521,9 @@ static void setting_change(int row, int dir) {
         case SET_THEME: S.theme = (S.theme + THEMES + dir) % THEMES; D_setTheme(S.theme); break;
         case SET_SAVER: S.saver = !S.saver; break;
         case SET_SPONSOR: S.sponsor = (S.sponsor + 3 + dir) % 3; break;
-        case SET_BOOST: S.boost = (S.boost + 4 + dir) % 4; Player_setBoost(S.boost, S.voice); break;
+        case SET_BOOST: S.boost = (S.boost + 7 + dir) % 7; Player_setBoost(S.boost, S.voice); break;
         case SET_VOICE: S.voice = !S.voice; Player_setBoost(S.boost, S.voice); break;
+        case SET_BALANCE: S.balance += dir * 5; if (S.balance > 100) S.balance = 100; if (S.balance < -100) S.balance = -100; Player_setBalance(S.balance); break;
         case SET_NEWBADGE: S.newbadge = !S.newbadge; break;
         case SET_EQ: S.eq = (S.eq + 6 + dir) % 6; Player_setEq(S.eq); break;
         case SET_ACCHIST: S.acc_history = !S.acc_history; break;
@@ -1680,6 +1681,7 @@ static void settings_key(Key k) {
     else if (k == K_LEFT && id >= 0) setting_change(id, -1);
     else if (k == K_RIGHT && id >= 0) setting_change(id, 1);
     else if (k == K_A && id >= 0) setting_action(id);
+    else if (k == K_Y && id == SET_BALANCE) { S.balance = 0; Player_setBalance(0); Settings_save(); toast("Cân bằng loa: giữa"); }
     else if (k == K_L1 || k == K_R1) {   /* next / previous group without going back */
         int g = A.setGroup;
         do g = (g + (k == K_R1 ? 1 : G_N - 1)) % G_N; while (g == G_KIDS || g == G_HELP);
@@ -2621,9 +2623,14 @@ static void setting_text(int row, char *label, size_t ln, char *value, size_t vn
         case SET_SPONSOR: { static const char *m[3] = {"Tắt", "Tự bỏ qua", "Chỉ báo"};
             snprintf(label, ln, "%s", T("Bỏ qua quảng cáo trong video")); snprintf(value, vn, "%s", T(m[S.sponsor]));
             snprintf(note, nn, "%s", T("SponsorBlock: đoạn tài trợ, tự quảng cáo, nhắc đăng ký do cộng đồng đánh dấu · đoạn đã đánh dấu hiện màu vàng trên thanh tua")); break; }
-        case SET_BOOST: { static const char *m[4] = {"100%", "150%", "200%", "250%"};
+        case SET_BOOST: { static const char *m[7] = {"100%", "150%", "200%", "250%", "300%", "350%", "400%"};
             snprintf(label, ln, "%s", T("Tăng âm lượng")); snprintf(value, vn, "%s", m[S.boost]);
-            snprintf(note, nn, "%s", T("Cho video thu tiếng nhỏ · có bộ chống vỡ tiếng · đổi nhanh trong Tùy chọn video (SELECT)")); break; }
+            snprintf(note, nn, "%s", T("Cho video thu tiếng nhỏ, tối đa 400% · có bộ giới hạn chống vỡ tiếng · trên 250% nên dùng cho video thật sự nhỏ tiếng · đổi nhanh trong Tùy chọn video (SELECT)")); break; }
+        case SET_BALANCE:
+            snprintf(label, ln, "%s", T("Cân bằng loa trái / phải"));
+            if (!S.balance) snprintf(value, vn, "%s", T("Giữa"));
+            else snprintf(value, vn, T(S.balance < 0 ? "Trái %d%%" : "Phải %d%%"), S.balance < 0 ? -S.balance : S.balance);
+            snprintf(note, nn, "%s", T("Trái / Phải để nghiêng tiếng về bên đó (bên kia nhỏ lại) · dùng khi một loa nghe to hơn loa kia · Y về giữa")); break;
         case SET_VOICE: snprintf(label, ln, "%s", T("Giọng nói rõ")); snprintf(value, vn, "%s", T(onoff[S.voice]));
             snprintf(note, nn, "%s", T("Làm nổi giọng người, giảm tiếng ù trầm · hợp podcast, tin tức, loa nhỏ của máy")); break;
         case SET_NEWBADGE: snprintf(label, ln, "%s", T("Báo video mới của kênh")); snprintf(value, vn, "%s", T(onoff[S.newbadge]));
@@ -4395,7 +4402,7 @@ int main(int argc, char **argv) {
 #endif
     Player_init(S.audio_out);
     Player_setFull60(S.fps60);
-    Player_setBoost(S.boost, S.voice);
+    Player_setBoost(S.boost, S.voice); Player_setBalance(S.balance);
     Player_setEq(S.eq);
     if (S.lounge) Lounge_enable(true, "NXT Retro Tube");
     Sys_applyGain();

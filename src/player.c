@@ -231,7 +231,7 @@ static int interrupt_cb(void *opaque) {
 /* ---------- audio ---------- */
 /* volume boost (soft limiter, no harsh clipping), "clear voice" (2.8 kHz presence lift + 110 Hz high-pass)
  * and EQ presets (2.4.1): one chain of up to 6 biquads, run only when something is on */
-static struct { int boost; bool voice; int eq; int nf; float b[6][5]; float z[6][2][2]; } FX;
+static struct { int boost; bool voice; int eq; int nf; float b[6][5]; float z[6][2][2]; float lim; float bal_l, bal_r; } FX = {.lim = 1, .bal_l = 1, .bal_r = 1};
 static void biquad_design(float *c, int type, double f0, double q, double gain_db) {
     double A = pow(10, gain_db / 40), w = 2 * M_PI * f0 / OUT_RATE, cw = cos(w), sw = sin(w), al = sw / (2 * q);
     double b0, b1, b2, a0, a1, a2;
@@ -260,7 +260,7 @@ static void fx_build(void) {
 }
 void Player_setBoost(int level, bool voice) {
     pthread_mutex_lock(&P.lock);
-    FX.boost = level < 0 ? 0 : level > 3 ? 3 : level; FX.voice = voice; fx_build();
+    FX.boost = level < 0 ? 0 : level > 6 ? 6 : level; FX.voice = voice; fx_build();
     pthread_mutex_unlock(&P.lock);
 }
 void Player_setEq(int preset) {
@@ -277,13 +277,33 @@ static void fx_apply(float *out, int frames) {
             FX.z[f][ch][0] = z1; FX.z[f][ch][1] = z2;
         }
     }
-    /* EQ lifts and boost go through the soft limiter so nothing clips */
+    /* EQ lifts and boost: a limiter (instant attack, 200 ms release) keeps loud parts from being
+     * squashed into distortion at 300-400 %, then the soft knee catches what is left: nothing clips */
     float g = FX.boost ? 1.0f + 0.5f * FX.boost : (FX.voice || FX.eq) ? 0.85f : 1.0f;
-    for (int i = 0; i < frames * 2; i++) {
-        float x = out[i] * g, a = fabsf(x);
-        if (a > 0.6f) { float o = a - 0.6f; a = 0.6f + 0.4f * o / (o + 0.4f); x = x < 0 ? -a : a; }   /* knee at -4.4 dBFS, never above 1 */
-        out[i] = x;
+    const float ceil_ = 0.85f, rel = 1.0f / (0.2f * OUT_RATE);
+    float lim = FX.lim;
+    for (int i = 0; i < frames; i++) {
+        float l = out[i * 2] * g, r = out[i * 2 + 1] * g;
+        if (g > 1.0f) {
+            float pk = fmaxf(fabsf(l), fabsf(r)), t = pk > ceil_ ? ceil_ / pk : 1.0f;
+            if (t < lim) lim = t; else lim += (t - lim) * rel;
+            l *= lim; r *= lim;
+        }
+        for (int ch = 0; ch < 2; ch++) {
+            float x = ch ? r : l, a = fabsf(x);
+            if (a > 0.6f) { float o = a - 0.6f; a = 0.6f + 0.4f * o / (o + 0.4f); x = x < 0 ? -a : a; }   /* knee at -4.4 dBFS, never above 1 */
+            out[i * 2 + ch] = x;
+        }
     }
+    FX.lim = lim;
+}
+/* left / right balance (2.8.1): -100 = only the left speaker ... +100 = only the right one */
+void Player_setBalance(int b) {
+    if (b < -100) b = -100; if (b > 100) b = 100;
+    pthread_mutex_lock(&P.lock);
+    FX.bal_l = b > 0 ? 1.0f - b / 100.0f : 1.0f;
+    FX.bal_r = b < 0 ? 1.0f + b / 100.0f : 1.0f;
+    pthread_mutex_unlock(&P.lock);
 }
 static void audio_callback(void *u, Uint8 *stream, int len) {
     (void)u;
@@ -306,6 +326,7 @@ static void audio_callback(void *u, Uint8 *stream, int len) {
         }
         P.clock_ticks = SDL_GetTicks();
         if (FX.boost || FX.nf) fx_apply(out, done);
+        if (FX.bal_l < 1.0f || FX.bal_r < 1.0f) for (int i = 0; i < done; i++) { out[i * 2] *= FX.bal_l; out[i * 2 + 1] *= FX.bal_r; }
         { float g = P.gain * P.fade; if (g < 0.999f) for (int i = 0; i < done * 2; i++) out[i] *= g; }
         if (done < frames) {
             if (P.aq.eof && P.audio_eof_done && !P.rcount) P.ended = true;

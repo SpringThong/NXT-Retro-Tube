@@ -149,6 +149,7 @@ void Yt_forget(int job);
 bool Yt_cachedStream(const char *id, StreamInfo *out); /* fresh resolve cache */
 bool Yt_isResolving(const char *id);
 bool Yt_hasStream(const char *id);
+void Player_setBalance(int balance);                /* -100 left … +100 right */
 void Yt_note429(const char *where);                 /* YouTube said "Too Many Requests" */
 bool Yt_throttled(void);                            /* backing off after a 429: no background requests */
 void Yt_setQuiet(bool decoding);                    /* a video decodes: background resolves stay off yt-dlp */
@@ -275,7 +276,8 @@ typedef struct { int lang, av_offset_ms, audio_out, home_mode, dac_volume; bool 
                  char custom_chip[4][40];   /* user keyword tabs */
                  unsigned status_hide;      /* bit 0 battery, 1 wifi, 2 bluetooth, 3 clock, 4 DAC */
                  int sponsor;               /* SponsorBlock: 0 off, 1 skip, 2 show only */
-                 int boost;                 /* volume boost 0..3 → 100/150/200/250 % */
+                 int boost;                 /* volume boost 0..6 → 100 … 400 % (50 % steps) */
+                 int balance;               /* speakers: -100 (left only) … 0 … +100 (right only), steps of 5 (2.8.1) */
                  bool voice;                /* clear voice (speech band lift) */
                  bool saver;                /* battery saver below 20 %: ≤480p, no prefetch */
                  bool autodl;               /* fetch new videos of followed channels while charging on Wi-Fi */
