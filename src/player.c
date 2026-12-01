@@ -173,6 +173,7 @@ static struct {
     bool cap30_auto;      /* cap30 came from an overload (2.8.3): goes back to 60 once the decoder keeps up again */
     int ovl_events; Uint32 ovl_since; bool overload_hd;   /* overloads in the last minute; 1080p60 too heavy: tell the app */
     struct SwsContext *dsws; unsigned stat_scale_ms;      /* 1080p at 50/60 fps: halved on the video thread before upload */
+    float crop[4]; int crop_n, crop_w, crop_h; Uint32 crop_at;   /* black bars found inside the picture (2.8.3) */
     void *hw; bool want_hw, hw_failed; AVBSFContext *bsf; AVCodecParameters *vpar;   /* hardware H.264 decoder (2.8.3, test) */
     float fade;
     bool boost;            /* this video needed full CPU speed once: keep it */
@@ -452,7 +453,17 @@ static AVFrame *half_size(AVFrame *f) {
     P.stat_scale_ms += SDL_GetTicks() - t0;
     return o;
 }
+#ifdef NXT_TUBE_HWDEC   /* A133 hardware decoder: kept for later, not in the 2.8.3 builds */
 #include "hwdec.inc"
+#else
+static void hw_start(void) { P.hw_failed = true; }
+static bool hw_feed(AVPacket *p) { (void)p; return false; }
+static void hw_frames(AVFrame *f, int cur, double drop) { (void)f; (void)cur; (void)drop; }
+static void hw_fail(const char *why) { (void)why; }
+static void hw_flush(void) {}
+static void hw_stop(void) { P.hw = NULL; }
+bool Player_hwCrashed(void) { return false; }
+#endif
 static void *video_thread(void *u) {
     (void)u;
     AVFrame *fr = av_frame_alloc();
@@ -992,6 +1003,7 @@ bool Player_open(const PlayerSource *src) {
     P.duration = 0; P.start = src->start; P.error[0] = 0;
     P.decoded = P.dropped = 0; P.av_offset_ms = 0; P.degrade = 0; P.hifps = P.resyncing = P.cap30 = false; P.boost = false; P.stat_at = 0;
     P.cap30_auto = false; P.ovl_events = 0; P.ovl_since = 0; P.overload_hd = false; P.hw_failed = false;
+    P.crop_n = 0; P.crop_w = P.crop_h = 0;
     P.width = src->video_height * 16 / 9; P.height = src->video_height; P.fps = src->video_fps; P.kbps = src->video_kbps;
     P.vcodec[0] = P.acodec[0] = 0;
     P.preview = true;
@@ -1333,6 +1345,53 @@ bool Player_wantsBoost(void) {
     pthread_mutex_unlock(&P.lock);
     return b;
 }
+/* Black bars that are part of the picture (2.8.3). About once a second one shown picture is
+ * looked at: from each edge, rows / columns whose sampled brightness stays at black. The bars kept
+ * are the smallest ever seen in this video, so a dark scene never cuts real picture; nearly black
+ * pictures are skipped, and nothing is cut until three pictures agree. */
+static bool dark_row(const uint8_t *p, int n, int step) {
+    int mx = 0, sum = 0, k = 0;
+    for (int i = 0; i < n; i += step) { int v = p[i]; if (v > mx) mx = v; sum += v; k++; }
+    return k && mx < 48 && sum < 30 * k;
+}
+static bool dark_col(const uint8_t *p, int ls, int n, int step) {
+    int mx = 0, sum = 0, k = 0;
+    for (int i = 0; i < n; i += step) { int v = p[(size_t)i * ls]; if (v > mx) mx = v; sum += v; k++; }
+    return k && mx < 48 && sum < 30 * k;
+}
+static void find_bars(const AVFrame *f) {
+    if (!f || (f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P) || f->width < 64 || f->height < 64) return;
+    if (f->width != P.crop_w || f->height != P.crop_h) { P.crop_w = f->width; P.crop_h = f->height; P.crop_n = 0; }
+    Uint32 now = SDL_GetTicks();
+    if (P.crop_n && now - P.crop_at < 900) return;
+    P.crop_at = now;
+    const uint8_t *y = f->data[0]; int ls = f->linesize[0], w = f->width, h = f->height;
+    int t = 0, b = 0, l = 0, r = 0;
+    while (t < h / 3 && dark_row(y + (size_t)t * ls, w, 4)) t++;
+    while (b < h / 3 && dark_row(y + (size_t)(h - 1 - b) * ls, w, 4)) b++;
+    while (l < w / 3 && dark_col(y + (size_t)t * ls + l, ls, h - t - b, 4)) l++;
+    while (r < w / 3 && dark_col(y + (size_t)t * ls + (w - 1 - r), ls, h - t - b, 4)) r++;
+    if (t >= h / 3 || b >= h / 3 || l >= w / 3 || r >= w / 3) return;   /* a (nearly) black picture says nothing */
+    float c[4] = {(float)l / w, (float)t / h, (float)r / w, (float)b / h};
+    pthread_mutex_lock(&P.lock);
+    if (!P.crop_n) memcpy(P.crop, c, sizeof(c));
+    else for (int i = 0; i < 4; i++) if (c[i] < P.crop[i]) P.crop[i] = c[i];
+    P.crop_n++;
+    if (P.crop_n == 3 && (P.crop[0] > 0.015f || P.crop[1] > 0.015f || P.crop[2] > 0.015f || P.crop[3] > 0.015f))
+        Log_msg("picture has black bars of its own: left %.0f%% top %.0f%% right %.0f%% bottom %.0f%%", P.crop[0] * 100, P.crop[1] * 100, P.crop[2] * 100, P.crop[3] * 100);
+    pthread_mutex_unlock(&P.lock);
+}
+bool Player_contentBox(float box[4]) {
+    pthread_mutex_lock(&P.lock);
+    bool ok = P.active && P.has_video && P.crop_n >= 3;
+    float c[4] = {0, 0, 0, 0};
+    if (ok) for (int i = 0; i < 4; i++) {
+        c[i] = P.crop[i] > 0.015f ? P.crop[i] + (i & 1 ? 2.0f / P.crop_h : 2.0f / P.crop_w) : 0;   /* bars under 1.5 % stay; 2 px into the edge */
+    }
+    pthread_mutex_unlock(&P.lock);
+    if (ok && (c[0] > 0 || c[1] > 0 || c[2] > 0 || c[3] > 0)) { memcpy(box, c, sizeof(c)); return true; }
+    return false;
+}
 bool Player_present(SDL_Renderer *r, SDL_Texture **texture, int *w, int *h) {
     AVFrame *show = NULL;
     pthread_mutex_lock(&P.lock);
@@ -1366,6 +1425,7 @@ bool Player_present(SDL_Renderer *r, SDL_Texture **texture, int *w, int *h) {
     pthread_mutex_unlock(&P.lock);
     if (show) {
         Uint32 u0 = SDL_GetTicks();
+        find_bars(show);
         upload(r, show); av_frame_free(&show);
         Uint32 now = SDL_GetTicks();
         P.last_show = now; P.stat_frames++; P.stat_upload_ms += now - u0;

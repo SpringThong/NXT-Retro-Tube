@@ -623,10 +623,19 @@ void D_video(SDL_Texture *t, int tw, int th, SDL_Rect a) {
  *    cover the screen like the phone app does.
  * fill = false: the whole picture, black bars where the shapes differ. */
 #define FILL_MAX_ZOOM 1.40
-void D_videoFill(SDL_Texture *t, int tw, int th, SDL_Rect a, const VideoView *vv, SDL_FRect *view) {
+void D_videoFill(SDL_Texture *t, int ftw, int fth, SDL_Rect a, const VideoView *vv, SDL_FRect *view) {
     D_rect(a.x, a.y, a.w, a.h, C_BLACK);
     if (view) *view = (SDL_FRect){0, 0, 1, 1};
-    if (!t || tw <= 0 || th <= 0 || a.w <= 0 || a.h <= 0) return;
+    if (!t || ftw <= 0 || fth <= 0 || a.w <= 0 || a.h <= 0) return;
+    /* 2.8.3: black bars that are part of the picture itself (a 4:3 or 3:2 film put in a 16:9 frame,
+     * often letterboxed as well) are left out, so "Mặc định" shows the real picture as large as it fits
+     * and "Lấp đầy" covers the screen with it; the player finds those bars (Player_contentBox) */
+    int ox = 0, oy = 0, tw = ftw, th = fth;
+    if (vv && (vv->cl > 0 || vv->ct > 0 || vv->cr > 0 || vv->cb > 0)) {
+        ox = (int)(vv->cl * ftw + 0.5); oy = (int)(vv->ct * fth + 0.5);
+        tw = ftw - ox - (int)(vv->cr * ftw + 0.5); th = fth - oy - (int)(vv->cb * fth + 0.5);
+        if (tw < ftw / 4 || th < fth / 4) { ox = oy = 0; tw = ftw; th = fth; }
+    }
     double sx = (double)a.w / tw, sy = (double)a.h / th;
     double fit = sx < sy ? sx : sy, cover = sx > sy ? sx : sy, s = fit;
     if (vv && vv->fill) { s = cover; if (th > tw && s > fit * FILL_MAX_ZOOM) s = fit * FILL_MAX_ZOOM; }   /* only upright video is held back */
@@ -640,10 +649,11 @@ void D_videoFill(SDL_Texture *t, int tw, int th, SDL_Rect a, const VideoView *vv
     SDL_Rect src = {(int)(cx + 0.5), (int)(cy + 0.5), (int)(cw + 0.5), (int)(ch + 0.5)}, dst;
     if (src.w > tw) src.w = tw; if (src.h > th) src.h = th;
     if (src.x + src.w > tw) src.x = tw - src.w; if (src.y + src.h > th) src.y = th - src.h;
+    src.x += ox; src.y += oy;
     dst.w = (int)(dw + 0.5); dst.h = (int)(dh + 0.5);
     dst.x = a.x + (a.w - dst.w) / 2; dst.y = a.y + (a.h - dst.h) / 2;
     SDL_RenderCopy(R, t, &src, &dst);
-    if (view) *view = (SDL_FRect){(float)src.x / tw, (float)src.y / th, (float)src.w / tw, (float)src.h / th};
+    if (view) *view = (SDL_FRect){(float)src.x / ftw, (float)src.y / fth, (float)src.w / ftw, (float)src.h / fth};
 }
 /* Full-screen video: the whole panel. On a screen wider than the 4:3 layout (Smart Pro / Smart Pro S,
  * 1280x720) it is drawn at the panel's own resolution instead of inside the letterboxed 1024x768 canvas.

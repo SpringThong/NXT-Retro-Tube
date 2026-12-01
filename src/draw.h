@@ -56,7 +56,7 @@ int D_fontHeight(FontFace f, int size);
 void D_setSubFont(const char *path, long index);
 /* 2.8 how the full screen picture is framed: fill = cover the panel; zoom >= 1 on top of that, centred on
  * (px, py) in -1..1 (0 = the middle); the view shown, in 0..1 of the picture, is returned in *view if asked */
-typedef struct { bool fill; float zoom, px, py; } VideoView;
+typedef struct { bool fill; float zoom, px, py; float cl, ct, cr, cb; } VideoView;   /* cl..cb: black bars inside the picture (fractions), 2.8.3 */
 void D_videoNative(SDL_Texture *t, int tw, int th, const VideoView *vv, SDL_FRect *view);
 void D_videoFill(SDL_Texture *t, int tw, int th, SDL_Rect area, const VideoView *vv, SDL_FRect *view);
 void D_subtitle(const char *s, int size, int cx, int bottom, int max_w, int max_lines);
