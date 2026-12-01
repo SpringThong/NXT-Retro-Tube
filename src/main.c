@@ -3374,11 +3374,7 @@ static void draw_full(void) {
     else if (st.audio_only || !t) {
         D_rect(a.x, a.y, a.w, a.h, RGBA(0x12, 0x0F, 0x18, 255));
         D_thumb(A.cur.id, (SDL_Rect){SCREEN_CX - 160, 260, 320, 180}, RGBA(0x12, 0x0F, 0x18, 255));
-    } else {
-        VideoView vv = {S.vfill, ZOOM_STEP[A.zoomIx], A.panX, A.panY, 0, 0, 0, 0};
-        float box[4]; if (Player_contentBox(box)) { vv.cl = box[0]; vv.ct = box[1]; vv.cr = box[2]; vv.cb = box[3]; }
-        D_videoNative(t, w, h, &vv, &A.zoomView);
-    }
+    } else { VideoView vv = {S.vfill, ZOOM_STEP[A.zoomIx], A.panX, A.panY}; D_videoNative(t, w, h, &vv, &A.zoomView); }
     Uint32 now = SDL_GetTicks();
     bool osd = A.osd && (now < A.osdUntil || st.state != PS_PLAYING || A.panel) && !A.zoomMode;
     if (A.osd && now >= A.osdUntil && st.state == PS_PLAYING && !A.panel) A.osd = false;

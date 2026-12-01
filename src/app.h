@@ -152,7 +152,6 @@ bool Yt_hasStream(const char *id);
 void Player_setBalance(int balance);                /* -100 left … +100 right */
 void Player_setHwDecode(bool on);                   /* A133 hardware H.264 decoder (2.8.3, test) */
 bool Player_hwCrashed(void);                        /* the last start died in the hardware decoder */
-bool Player_contentBox(float box[4]);              /* black bars inside the picture: left, top, right, bottom (fractions) */
 bool Player_takeOverload(void);                     /* 1080p 50/60 fps keeps overloading: move to 720p60 */
 void Yt_note429(const char *where);                 /* YouTube said "Too Many Requests" */
 bool Yt_throttled(void);                            /* backing off after a 429: no background requests */

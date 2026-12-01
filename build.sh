@@ -19,6 +19,8 @@ build_one() {
     ROM=$1; OUT=$ROOT/build/$ROM; mkdir -p "$OUT"
     ROMDEF=$(echo "$ROM" | tr a-z A-Z); DEVDEF=""
     case "$ROM" in stock_sps) ROMDEF=STOCK; DEVDEF="-DNXT_TUBE_DEV_TG5050";; esac
+    # A133 hardware H.264 decoder (Settings, test): NX Redux only for now
+    case "$ROM" in nxredux) DEVDEF="$DEVDEF -DNXT_TUBE_HWDEC";; esac
     # muOS / Knulli: evdev pad reader, PNG icons via stb_image (no SDL2_image), libstdc++ linked in
     EXTRA_SRC=""; IMGLIB="-lSDL2_image"; CXXLIB="-lstdc++"
     case "$ROM" in muos|knulli|darkos) EXTRA_SRC="$ROOT/src/input_evdev.c"; IMGLIB=""; CXXLIB="-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -static-libgcc";; esac
