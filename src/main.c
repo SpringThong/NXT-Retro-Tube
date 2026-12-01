@@ -115,8 +115,8 @@ typedef struct {
     char err[160];
 } Feed;
 
-enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_NEWBADGE, SET_AUTODL, SET_HOME,
-       SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE,
+enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_YTDLP_AUTO, SET_NEWBADGE, SET_AUTODL, SET_HOME,
+       SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE, SET_YTDLP, SET_YTDLP_BACK,
        SET_CACHE, SET_HISTORY, SET_SEARCHES, SET_VERSION, SET_ABOUT, SET_ICON, SET_COUNT };
 #ifdef NXT_TUBE_ROM_NXREDUX
 #define SET_ROWS SET_COUNT          /* Tools-menu icon: NX Redux launcher only */
@@ -137,7 +137,7 @@ static const int GROUP_ROWS[G_N][8] = {
     {SET_EXPORT, SET_CACHE, SET_HISTORY, SET_SEARCHES, -1},
     {SET_SAVER, SET_KEYS, SET_ICON, -1},
     {SET_KIDS, -1},
-    {SET_UPDATE, SET_OTA_AUTO, SET_VERSION, SET_ABOUT, -1},
+    {SET_UPDATE, SET_OTA_AUTO, SET_YTDLP, SET_YTDLP_AUTO, SET_YTDLP_BACK, SET_VERSION, SET_ABOUT, -1},
     {-1},   /* G_HELP: a page of its own */
 };
 static int group_rows(int g, int *ids) {
@@ -1176,11 +1176,11 @@ static void newvideo_tick(Uint32 now) {
             }
         }
         VideoList_clear(&l); Yt_forget(A.ncJob); A.ncJob = 0;
-        A.ncIdx++; A.ncRound++; A.ncNext = now + 1500;   /* gently, one channel at a time */
+        A.ncIdx++; A.ncRound++; A.ncNext = now + 4000;   /* gently, one channel at a time */
         return;
     }
     static bool started;
-    if (!started) { started = true; A.ncNext = now + 60000; return; }   /* first round a minute after start */
+    if (!started) { started = true; A.ncNext = now + 180000; return; }   /* first round 3 minutes after start, when the app has settled */
     if ((Sint32)(now - A.ncNext) < 0) return;
     const VideoList *ch = Store_channels();
     /* a long list (an account's subscriptions) is checked 40 channels a round, carrying on next round:
@@ -1194,7 +1194,9 @@ static void newvideo_tick(Uint32 now) {
     }
     SysStatus ss; Sys_status(&ss);
     PlayerStatus ps; Player_status(&ps);
-    if (ss.wifi <= 0 || A.hidden || (ps.state == PS_PLAYING && !ps.audio_only && ps.height >= 720)) { A.ncNext = now + 20000; return; }   /* not while HD video decodes */
+    /* not while a video plays or opens, nor while YouTube asks to slow down: this is the least urgent work */
+    bool busy = A.resolveJob || ps.state == PS_LOADING || ps.state == PS_BUFFERING || (ps.state == PS_PLAYING && !ps.audio_only);
+    if (ss.wifi <= 0 || A.hidden || busy || Yt_throttled()) { A.ncNext = now + 30000; return; }
     const char *cid = ch->items[A.ncIdx].channel_id;
     if (!cid[0]) { A.ncIdx++; return; }
     A.ncJob = Yt_channelPage(cid, 0, 6);
@@ -1500,6 +1502,7 @@ static void setting_change(int row, int dir) {
         }
         case SET_SUBSIZE: S.sub_size = (S.sub_size + 3 + dir) % 3; break;
         case SET_OTA_AUTO: S.ota_auto = !S.ota_auto; break;
+        case SET_YTDLP_AUTO: S.ytdlp_auto = !S.ytdlp_auto; break;
         case SET_FPS60: S.fps60 = !S.fps60; Player_setFull60(S.fps60); break;
         case SET_SLEEP_ACT: S.sleep_pause = !S.sleep_pause; break;
         case SET_TELEX: S.telex = !S.telex; A.telexOff = !S.telex; break;
@@ -1586,6 +1589,20 @@ static void setting_action(int row) {
                 else { A.confirmRow = SET_UPDATE; A.confirmUntil = now + 4000; toast("Bấm A lần nữa để tải và cài bản %s", Ota_latest()); }
             } else if (st == OTA_READY) { A.restart = true; A.quit = true; }
             else if (st != OTA_CHECKING && st != OTA_DOWNLOADING) Ota_check(true);
+            return;
+        }
+        case SET_YTDLP: {
+            int st = Ytdlp_state();
+            if (st == YTDLP_CHECKING || st == YTDLP_DOWNLOADING || st == YTDLP_TESTING) { toast("%s", Ytdlp_message()); return; }
+            Ytdlp_checkNow(); toast("Đang kiểm tra yt-dlp mới…"); return;
+        }
+        case SET_YTDLP_BACK: {
+            const char *pv = Ytdlp_prevVersion();
+            if (!pv) { toast("Chưa có bản yt-dlp trước để quay về"); return; }
+            if (A.confirmRow == SET_YTDLP_BACK && now < A.confirmUntil) {
+                A.confirmRow = -1;
+                if (Ytdlp_rollback(T("bạn chọn quay về"))) toast("Đang quay về yt-dlp %s…", pv); else toast("yt-dlp đang bận · thử lại sau");
+            } else { A.confirmRow = SET_YTDLP_BACK; A.confirmUntil = now + 4000; toast("Bấm A lần nữa để dùng lại yt-dlp %s", pv); }
             return;
         }
         case SET_KIDS: A.screen = SC_KIDS; A.kidsPage = 0; A.kidsSel = 0; A.kidsScroll = 0; return;
@@ -2637,6 +2654,24 @@ static void setting_text(int row, char *label, size_t ln, char *value, size_t vn
             snprintf(note, nn, "%s", T("Video 60 hình hiện đủ 60 hình: mượt hơn nhưng máy nóng và tốn pin hơn. Máy theo không kịp thì tự lùi về ~30 hình. Tắt: mát máy (mặc định).")); break;
         case SET_SLEEP_ACT: snprintf(label, ln, "%s", T("Khi hết giờ hẹn")); snprintf(value, vn, "%s", S.sleep_pause ? T("Dừng phát") : T("Thoát app"));
             snprintf(note, nn, "%s", T("Hẹn giờ tắt đặt trong Bảng nhanh hoặc Tùy chọn video (SELECT). 30 giây cuối tiếng nhỏ dần.")); break;
+        case SET_YTDLP_AUTO: snprintf(label, ln, "%s", T("Tự cập nhật yt-dlp")); snprintf(value, vn, "%s", T(onoff[S.ytdlp_auto]));
+            snprintf(note, nn, "%s", T("Mỗi ngày một lần lấy bản yt-dlp mới nhất, chạy thử rồi mới dùng · lỗi thì tự quay về bản trước")); break;
+        case SET_YTDLP: {
+            int st = Ytdlp_state();
+            snprintf(label, ln, "%s", "yt-dlp");
+            if (st == YTDLP_DOWNLOADING) snprintf(value, vn, "%d%%", Ytdlp_progress());
+            else if (st == YTDLP_CHECKING || st == YTDLP_TESTING) snprintf(value, vn, "%s", "…");
+            else snprintf(value, vn, "%s", Ytdlp_version());
+            snprintf(note, nn, "%s", st == YTDLP_IDLE ? T("Phần đọc video YouTube · bấm A để kiểm tra bản mới ngay") : Ytdlp_message());
+            break;
+        }
+        case SET_YTDLP_BACK: {
+            const char *pv = Ytdlp_prevVersion();
+            snprintf(label, ln, "%s", T("Quay về yt-dlp trước"));
+            snprintf(value, vn, "%s", pv ? pv : "—");
+            snprintf(note, nn, "%s", pv ? T("Bấm A hai lần nếu bản đang dùng làm nhiều video không mở được") : T("Chưa có bản trước (có sau lần tự cập nhật đầu tiên)"));
+            break;
+        }
         case SET_OTA_AUTO: snprintf(label, ln, "%s", T("Tự kiểm tra cập nhật")); snprintf(value, vn, "%s", T(onoff[S.ota_auto])); snprintf(note, nn, "%s", T("Mỗi ngày một lần khi có Wi-Fi · chỉ báo, không tự cài")); break;
         case SET_UPDATE: {
             int st = Ota_state();
@@ -4030,6 +4065,8 @@ static void update(void) {
     if (A.seekPending && (Sint32)(now - A.seekAt) >= 0) { A.seekPending = false; Player_seek(A.seekTarget); }
     volume_tick(now);
     Ota_tick(now);
+    {   PlayerStatus ys; Player_status(&ys);
+        Ytdlp_tick(now, A.resolveJob || ys.state == PS_LOADING || ys.state == PS_BUFFERING || (ys.state == PS_PLAYING && !ys.audio_only)); }
     if (Ota_state() != A.otaToldState) {
         int st = Ota_state(); A.otaToldState = st;
         if (st == OTA_AVAILABLE && A.screen != SC_SETTINGS) toast("Có bản cập nhật %s · Cài đặt › Cập nhật", Ota_latest());
@@ -4146,29 +4183,46 @@ static void update(void) {
         Feed *f = &A.feed[A.tab];
         if (f->list.count && A.sel / GCOLS >= (f->list.count - 1) / GCOLS - 1 && !feed_busy(f) && !f->exhausted && !f->err[0]) request_page(A.tab, true);
     }
-    /* Prefetch: the item under the cursor (after a short rest) and the next few,
-     * so pressing A starts at once. Paused while a video decodes. */
+    /* Prefetch (2.8.1): get the links of
+     *   - the video under the cursor once it rests 0.4 s, wherever it is, also while a video plays
+     *     (one small request: scrolling past 100 videos asks for none of them),
+     *   - in a list: the two after it; while watching: only the next one (where autoplay goes),
+     *     once the current video has played 20 s.
+     * Never while a video is being opened, and nothing while YouTube asks us to slow down (429).
+     * While a video decodes a prefetch that would need yt-dlp is left for when it is opened. */
     bool decoding = st.state == PS_PLAYING && !st.audio_only;
-    if (A.hidden || decoding || !S.prefetch || saver_active()) return;
-    const VideoList *list = NULL; int at = -1;
+    Yt_setQuiet(decoding || A.resolveJob || (A.hasCur && (st.state == PS_LOADING || st.state == PS_BUFFERING)));
+    if (A.hidden || !S.prefetch || saver_active() || Yt_throttled()) return;
+    if (A.resolveJob || (A.hasCur && (st.state == PS_LOADING || st.state == PS_BUFFERING))) return;   /* the video being opened goes first */
+    const VideoList *list = NULL; int at = -1; bool watching = false;
     if (A.screen == SC_HOME && A.focus == 0) { list = &A.feed[A.tab].list; at = A.sel; }
     else if (A.screen == SC_SEARCH && A.results) { list = &A.found; at = A.resultSel; }
     else if (A.screen == SC_LIBRARY && A.libTab != 2) { list = library_list(); at = A.libSel; }
-    else if ((A.screen == SC_WATCH || A.screen == SC_FULL) && A.hasCur) { list = &A.queue; at = A.watchFocus == 1 ? A.qpos + 1 + A.nextSel : A.qpos + 1; }
-    if (!list || at < 0 || at >= list->count) return;
-    const VideoItem *hover = &list->items[at];
-    if (strcmp(hover->id, A.hoverId)) {
-        if (A.hoverJob && A.hoverJob != A.resolveJob && Yt_state(A.hoverJob) == JOB_NONE) Yt_forget(A.hoverJob);
-        A.hoverJob = 0;
-        snprintf(A.hoverId, sizeof(A.hoverId), "%s", hover->id); A.hoverSince = now; A.prefetched = false;
-    } else if (!A.prefetched && now - A.hoverSince > 250) {
-        A.prefetched = true;
-        if (wants_prefetch(hover)) A.hoverJob = Yt_resolve(hover->id, false);
+    else if ((A.screen == SC_WATCH || A.screen == SC_FULL) && A.hasCur) { list = &A.queue; watching = true; at = A.screen == SC_WATCH && A.watchFocus == 1 ? A.qpos + 1 + A.nextSel : -1; }
+    if (!list) return;
+    if (at >= 0 && at < list->count) {
+        const VideoItem *hover = &list->items[at];
+        if (strcmp(hover->id, A.hoverId)) {
+            if (A.hoverJob && A.hoverJob != A.resolveJob && Yt_state(A.hoverJob) == JOB_NONE) Yt_forget(A.hoverJob);
+            A.hoverJob = 0;
+            snprintf(A.hoverId, sizeof(A.hoverId), "%s", hover->id); A.hoverSince = now; A.prefetched = false;
+        } else if (!A.prefetched && now - A.hoverSince > 400) {
+            A.prefetched = true;
+            if (wants_prefetch(hover)) A.hoverJob = Yt_resolve(hover->id, false);
+        }
     }
+    if (A.hoverJob) { JobState js = Yt_state(A.hoverJob); if (js == JOB_NONE || js == JOB_RUNNING) return; }   /* the chosen one first */
     if (A.warmJob) { JobState js = Yt_state(A.warmJob); if (js == JOB_NONE || js == JOB_RUNNING) return; A.warmJob = 0; }
     if (now < A.warmAfter) return;
-    A.warmAfter = now + 800;
-    for (int i = at; i < list->count && i < at + 6; i++)
+    A.warmAfter = now + 1500;
+    if (watching) {
+        /* the video autoplay goes to, once this one has settled */
+        if (A.qpos + 1 >= list->count || st.position < 20 || (st.state != PS_PLAYING && st.state != PS_PAUSED)) return;
+        if (wants_prefetch(&list->items[A.qpos + 1])) A.warmJob = Yt_resolve(list->items[A.qpos + 1].id, false);
+        return;
+    }
+    if (at < 0 || now - A.hoverSince < 400) return;   /* only where the cursor rests */
+    for (int i = at + 1; i < list->count && i <= at + 2; i++)
         if (wants_prefetch(&list->items[i])) { A.warmJob = Yt_resolve(list->items[i].id, false); break; }
 }
 static void draw(void) {
@@ -4348,6 +4402,7 @@ int main(int argc, char **argv) {
     A.lastVol = Sys_volume();
     Player_setAvOffset(S.av_offset_ms);
     A.usbCard = AudioRoute_usbCard(); A.nextUsbPoll = SDL_GetTicks() + 3000;
+    Ytdlp_init();      /* before the helpers start: a tested new yt-dlp is swapped in here */
     Yt_init();
     Ota_init();
     Thumbs_init(A.ren);

@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define APP_NAME "NXT Retro Tube"
-#define APP_VERSION "2.8"
+#define APP_VERSION "2.8.1"
 #define ACC_SEND_HISTORY 1
 /* scanout.c: direct panel output (Smart Pro S, when SDL cannot open the panel) */
 bool Scanout_open(int *lw, int *lh);
@@ -149,6 +149,10 @@ void Yt_forget(int job);
 bool Yt_cachedStream(const char *id, StreamInfo *out); /* fresh resolve cache */
 bool Yt_isResolving(const char *id);
 bool Yt_hasStream(const char *id);
+void Yt_note429(const char *where);                 /* YouTube said "Too Many Requests" */
+bool Yt_throttled(void);                            /* backing off after a 429: no background requests */
+void Yt_setQuiet(bool decoding);                    /* a video decodes: background resolves stay off yt-dlp */
+bool Innertube_isKids(const char *id);              /* a "made for kids" video seen before */
 
 /* Thumbnails (downloaded in the background, decoded on the UI thread). */
 void Thumbs_init(SDL_Renderer *);
@@ -262,7 +266,7 @@ int AudioRoute_setBottom(bool host);
 /* settings.c */
 #define KM_COUNT 10
 typedef struct { int lang, av_offset_ms, audio_out, home_mode, dac_volume; bool autoplay, prefetch, telex, bottom_dac; int keymap[KM_COUNT];
-                 int sub_mode, sub_size; char sub_lang[16]; bool ota_auto, sleep_pause, fps60, vfill;   /* vfill: full screen video zoomed to fill the panel (2.8) */
+                 int sub_mode, sub_size; char sub_lang[16]; bool ota_auto, sleep_pause, fps60, vfill, ytdlp_auto;   /* vfill: full screen video zoomed to fill the panel (2.8) */
                  /* 2.3.10 */
                  int theme;                 /* palette preset */
                  char app_title[40];        /* shown top-left instead of "NXT Retro Tube" when set */
@@ -340,6 +344,13 @@ void Ota_init(void); void Ota_tick(Uint32 now); bool Ota_check(bool manual); boo
 int Ota_state(void); int Ota_progress(void); long Ota_bytes(void);
 const char *Ota_latest(void); const char *Ota_notes(void); const char *Ota_message(void);
 const char *Ota_channel(void); const char *Ota_device(void);
+/* automatic yt-dlp update with rollback (ytdlp_update.c, 2.8.1) */
+enum { YTDLP_IDLE, YTDLP_CHECKING, YTDLP_UPTODATE, YTDLP_DOWNLOADING, YTDLP_TESTING, YTDLP_READY, YTDLP_DONE, YTDLP_ROLLEDBACK, YTDLP_ERROR };
+enum { YTDLP_WORKS, YTDLP_BROKEN };
+void Ytdlp_init(void); void Ytdlp_tick(Uint32 now, bool video_busy);
+bool Ytdlp_checkNow(void); bool Ytdlp_rollback(const char *why); void Ytdlp_report(int what, const char *detail);
+int Ytdlp_state(void); int Ytdlp_progress(void); const char *Ytdlp_message(void);
+const char *Ytdlp_version(void); const char *Ytdlp_prevVersion(void);
 #endif
 void Sys_cpuRestore(void);
 void Sys_stockInit(void);

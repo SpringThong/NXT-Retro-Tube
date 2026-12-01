@@ -15,6 +15,16 @@
 #include <pthread.h>
 
 #define VISIONOS_UA "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+#define IOSPROD_UA "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+
+/* The player clients asked directly (no JS player, no PO token):
+ *   visionOS          everything except "made for kids" videos
+ *   iOS YouTube Producer  "made for kids" videos too (H.264 / AAC only), as yt-dlp 2026.11 does */
+typedef struct { const char *name, *version, *id, *ua, *device; } PlayerClient;
+static const PlayerClient VISIONOS = {"VISIONOS", "1.02", "101", VISIONOS_UA,
+    "\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\""};
+static const PlayerClient IOS_PRODUCER = {"IOS_PRODUCER", "0.147.945", "92", IOSPROD_UA,
+    "\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\",\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\""};
 
 #define CHROME_UA "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
 static const char *base_url(void) { const char *b = getenv("NXT_TUBE_INNERTUBE_BASE"); return b ? b : "https://www.youtube.com"; }
@@ -59,6 +69,7 @@ static char *http_req(const char *url, const char *body, const char *headers, co
 }
 static char *http_any(const char *url, const char *body, const char *headers, const char *ua, char *err, size_t en) {
     char *r = http_req(url, body, headers, ua, true, err, en);
+    if (!r && strstr(err, "but not one of 40")) { Yt_note429("api"); return NULL; }   /* 4XX other than 400/401/403/404: 429 */
     return r ? r : http_req(url, body, headers, ua, false, err, en);   /* wrong clock / CA */
 }
 
@@ -71,6 +82,10 @@ char *Innertube_httpLong(const char *url, const char *body, const char *headers,
 }
 /* plain GET (subtitles): a browser user agent, the full CA bundle not needed for youtube.com */
 char *Innertube_get(const char *url, char *err, size_t en) {
+    /* timedtext limits on its own: its 429 says nothing about the player API, so no back-off here */
+    const char *h = "Origin: https://www.youtube.com\r\nReferer: https://www.youtube.com/\r\n";
+    char *r = http_req(url, NULL, h, CHROME_UA, true, err, en);
+    if (r || strstr(err, "but not one of 40")) return r;
     return http_any(url, NULL, "Origin: https://www.youtube.com\r\nReferer: https://www.youtube.com/\r\n", CHROME_UA, err, en);
 }
 
@@ -156,7 +171,7 @@ static void mime_parts(const char *mime, char *kind, size_t kn, char *codec, siz
     codec[i] = 0;
 }
 
-static void add_format(JSON_Array *out, JSON_Object *f, bool muxed_list) {
+static void add_format(JSON_Array *out, JSON_Object *f, bool muxed_list, const char *ua) {
     const char *url = json_object_get_string(f, "url");
     if (!url) return;                                   /* signatureCipher / SABR only */
     if (strstr(url, "&n=") || strstr(url, "?n=")) return;   /* needs the JS player: let yt-dlp handle it */
@@ -189,36 +204,65 @@ static void add_format(JSON_Array *out, JSON_Object *f, bool muxed_list) {
         if (tid) { char lang[16]; size_t i = 0; while (tid[i] && tid[i] != '.' && i + 1 < sizeof(lang)) { lang[i] = tid[i]; i++; } lang[i] = 0; json_object_set_string(o, "language", lang); }
     }
     JSON_Value *hv = json_value_init_object();
-    json_object_set_string(json_value_get_object(hv), "User-Agent", VISIONOS_UA);
+    json_object_set_string(json_value_get_object(hv), "User-Agent", ua);
     json_object_set_value(o, "http_headers", hv);
     json_array_append_value(out, v);
 }
 
-/* Returns a yt-dlp-shaped info JSON (malloc'd) or NULL with err set. */
-static JSON_Value *player_call(const char *video_id, const char *vis, char *err, size_t en) {
+/* The parsed player answer of one client, or NULL with err set. */
+static JSON_Value *player_call(const PlayerClient *c, const char *video_id, const char *vis, char *err, size_t en) {
     char body[2048], headers[900], url[256];
     snprintf(body, sizeof(body),
-        "{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\",\"deviceMake\":\"Apple\","
-        "\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":\"" VISIONOS_UA "\",\"osName\":\"visionOS\","
-        "\"osVersion\":\"26.5.23O471\",\"hl\":\"en\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0%s%s%s}},"
+        "{\"context\":{\"client\":{\"clientName\":\"%s\",\"clientVersion\":\"%s\",%s,\"userAgent\":\"%s\","
+        "\"hl\":\"en\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0%s%s%s}},"
         "\"videoId\":\"%s\",\"playbackContext\":{\"contentPlaybackContext\":{\"html5Preference\":\"HTML5_PREF_WANTS\"}},"
-        "\"contentCheckOk\":true,\"racyCheckOk\":true}", *vis ? ",\"visitorData\":\"" : "", vis, *vis ? "\"" : "", video_id);
-    snprintf(headers, sizeof(headers), "Content-Type: application/json\r\nX-YouTube-Client-Name: 101\r\nX-YouTube-Client-Version: 1.02\r\n"
-             "Origin: https://www.youtube.com\r\n%s%s%s", *vis ? "X-Goog-Visitor-Id: " : "", vis, *vis ? "\r\n" : "");
+        "\"contentCheckOk\":true,\"racyCheckOk\":true}", c->name, c->version, c->device, c->ua,
+        *vis ? ",\"visitorData\":\"" : "", vis, *vis ? "\"" : "", video_id);
+    snprintf(headers, sizeof(headers), "Content-Type: application/json\r\nX-YouTube-Client-Name: %s\r\nX-YouTube-Client-Version: %s\r\n"
+             "Origin: https://www.youtube.com\r\n%s%s%s", c->id, c->version, *vis ? "X-Goog-Visitor-Id: " : "", vis, *vis ? "\r\n" : "");
     const char *over = getenv("NXT_TUBE_INNERTUBE_URL");
     snprintf(url, sizeof(url), "%s", over ? over : "https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
-    char *reply = http_any(url, body, headers, VISIONOS_UA, err, en);
+    char *reply = http_any(url, body, headers, c->ua, err, en);
     if (!reply) return NULL;
     JSON_Value *root = json_parse_string(reply);
     free(reply);
     if (!json_value_get_object(root)) { json_value_free(root); snprintf(err, en, "bad JSON"); return NULL; }
     return root;
 }
-/* Returns a yt-dlp-shaped info JSON (malloc'd) or NULL with err set. */
-char *Innertube_player(const char *video_id, char *err, size_t en) {
+/* "made for kids" videos seen this session (and the last ones of earlier sessions):
+ * they go straight to the iOS Producer client, also when seeking reopens them */
+#define KIDS_N 64
+static char kids_ids[KIDS_N][12]; static int kids_next; static bool kids_loaded;
+static pthread_mutex_t klock = PTHREAD_MUTEX_INITIALIZER;
+static void kids_file(char *p, size_t n) { snprintf(p, n, "%s/kids-videos.txt", paths.cache); }
+static bool kids_known(const char *id) {
+    bool r = false;
+    pthread_mutex_lock(&klock);
+    if (!kids_loaded) {
+        kids_loaded = true;
+        char p[1100]; kids_file(p, sizeof(p)); FILE *f = fopen(p, "r"); char line[32];
+        while (f && fgets(line, sizeof(line), f)) if (strlen(line) >= 11) { memcpy(kids_ids[kids_next], line, 11); kids_ids[kids_next][11] = 0; kids_next = (kids_next + 1) % KIDS_N; }
+        if (f) fclose(f);
+    }
+    for (int i = 0; i < KIDS_N && !r; i++) r = !strcmp(kids_ids[i], id);
+    pthread_mutex_unlock(&klock);
+    return r;
+}
+static void kids_add(const char *id) {
+    if (kids_known(id)) return;
+    pthread_mutex_lock(&klock);
+    snprintf(kids_ids[kids_next], sizeof(kids_ids[0]), "%.11s", id); kids_next = (kids_next + 1) % KIDS_N;
+    char p[1100]; kids_file(p, sizeof(p)); FILE *f = fopen(p, "w");
+    for (int i = 0; f && i < KIDS_N; i++) { const char *k = kids_ids[(kids_next + i) % KIDS_N]; if (k[0]) fprintf(f, "%s\n", k); }
+    if (f) fclose(f);
+    pthread_mutex_unlock(&klock);
+}
+bool Innertube_isKids(const char *id) { return kids_known(id); }
+/* One client, with the visitor-id retry; NULL + err unless the answer is OK. */
+static JSON_Value *player_ok(const PlayerClient *c, const char *video_id, char *status_out, size_t sn, char *err, size_t en) {
     char vis[512], wv[48]; visitor_copy(vis, sizeof(vis), wv, sizeof(wv));
-    JSON_Value *root = player_call(video_id, vis, err, en);
-    if (!root) return NULL;
+    JSON_Value *root = player_call(c, video_id, vis, err, en);
+    if (!root) { snprintf(status_out, sn, "HTTP"); return NULL; }
     JSON_Object *r = json_value_get_object(root);
     const char *status = json_object_dotget_string(r, "playabilityStatus.status");
     if (status && !strcmp(status, "LOGIN_REQUIRED")) {
@@ -230,22 +274,51 @@ char *Innertube_player(const char *video_id, char *err, size_t en) {
         if (retry) {
             visitor_copy(vis, sizeof(vis), wv, sizeof(wv));
             json_value_free(root);
-            root = player_call(video_id, vis, err, en);
-            if (!root) return NULL;
+            root = player_call(c, video_id, vis, err, en);
+            if (!root) { snprintf(status_out, sn, "HTTP"); return NULL; }
             r = json_value_get_object(root);
             status = json_object_dotget_string(r, "playabilityStatus.status");
         }
     }
+    snprintf(status_out, sn, "%s", status ? status : "none");
     if (!status || strcmp(status, "OK")) {
         const char *why = json_object_dotget_string(r, "playabilityStatus.reason");
         snprintf(err, en, "%s: %s", status ? status : "no status", why ? why : "");
         json_value_free(root); return NULL;
     }
+    return root;
+}
+static char *player_shape(JSON_Value *root, const PlayerClient *c, const char *video_id, char *err, size_t en);
+/* Returns a yt-dlp-shaped info JSON (malloc'd) or NULL with err set. */
+char *Innertube_player(const char *video_id, char *err, size_t en) {
+    char status[32] = "", e1[200] = "";
+    bool kids = kids_known(video_id);
+    const PlayerClient *c = kids ? &IOS_PRODUCER : &VISIONOS;
+    JSON_Value *root = player_ok(c, video_id, status, sizeof(status), e1, sizeof(e1));
+    char *text = root ? player_shape(root, c, video_id, e1, sizeof(e1)) : NULL;
+    if (text) return text;
+    /* refused by status (UNPLAYABLE / ERROR: "made for kids"), or nothing usable: the other client */
+    bool refused = !strcmp(status, "UNPLAYABLE") || !strcmp(status, "ERROR") || !strcmp(status, "OK");
+    if (!refused) { snprintf(err, en, "%s", e1); return NULL; }
+    const PlayerClient *o = kids ? &VISIONOS : &IOS_PRODUCER;
+    char s2[32] = "", e2[200] = "";
+    root = player_ok(o, video_id, s2, sizeof(s2), e2, sizeof(e2));
+    text = root ? player_shape(root, o, video_id, e2, sizeof(e2)) : NULL;
+    if (text) {
+        if (o == &IOS_PRODUCER) { kids_add(video_id); Log_msg("resolve %s: visionOS refused (%s), iOS Producer answered", video_id, e1); }
+        return text;
+    }
+    snprintf(err, en, "%s | %s", e1, e2);
+    return NULL;
+}
+static char *player_shape(JSON_Value *root, const PlayerClient *c, const char *video_id, char *err, size_t en) {
+    JSON_Object *r = json_value_get_object(root);
     JSON_Object *vd = json_object_get_object(r, "videoDetails");
     JSON_Object *sd = json_object_get_object(r, "streamingData");
     if (!vd || !sd) { json_value_free(root); snprintf(err, en, "no streamingData"); return NULL; }
     JSON_Value *ov = json_value_init_object(); JSON_Object *o = json_value_get_object(ov);
     json_object_set_string(o, "id", json_object_get_string(vd, "videoId") ? json_object_get_string(vd, "videoId") : video_id);
+    json_object_set_string(o, "nxt_client", c == &IOS_PRODUCER ? "ios_producer" : "visionos");
     if (json_object_get_string(vd, "title")) json_object_set_string(o, "title", json_object_get_string(vd, "title"));
     if (json_object_get_string(vd, "author")) json_object_set_string(o, "channel", json_object_get_string(vd, "author"));
     if (json_object_get_string(vd, "channelId")) json_object_set_string(o, "channel_id", json_object_get_string(vd, "channelId"));
@@ -266,8 +339,8 @@ char *Innertube_player(const char *video_id, char *err, size_t en) {
     if (live) { json_object_set_boolean(o, "is_live", true); json_object_set_string(o, "live_status", "is_live"); }
     JSON_Value *fv = json_value_init_array(); JSON_Array *fa = json_value_get_array(fv);
     JSON_Array *adaptive = json_object_get_array(sd, "adaptiveFormats"), *muxed = json_object_get_array(sd, "formats");
-    for (size_t i = 0; adaptive && i < json_array_get_count(adaptive); i++) add_format(fa, json_array_get_object(adaptive, i), false);
-    for (size_t i = 0; muxed && i < json_array_get_count(muxed); i++) add_format(fa, json_array_get_object(muxed, i), true);
+    for (size_t i = 0; adaptive && i < json_array_get_count(adaptive); i++) add_format(fa, json_array_get_object(adaptive, i), false, c->ua);
+    for (size_t i = 0; muxed && i < json_array_get_count(muxed); i++) add_format(fa, json_array_get_object(muxed, i), true, c->ua);
     const char *hls = json_object_get_string(sd, "hlsManifestUrl");
     if (hls) {
         JSON_Value *hv = json_value_init_object(); JSON_Object *h = json_value_get_object(hv);
