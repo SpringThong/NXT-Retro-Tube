@@ -1,5 +1,5 @@
 #!/bin/sh
-# NXT Retro Tube 2.8.3 — by Nguyễn Xuân Thông — official TrimUI firmware (Stock), TrimUI Smart Pro S (TG5050)
+# NXT Retro Tube 2.8.5 — by Nguyễn Xuân Thông — official TrimUI firmware (Stock), TrimUI Smart Pro S (TG5050)
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)" || exit 1
 cd "$DIR" || exit 1
 STOCK_DATA="/mnt/SDCARD/.userdata/nxt-tube-stock"
@@ -11,8 +11,14 @@ mkdir -p "$USERDATA_PATH" "$SHARED_USERDATA_PATH/nxt-retro-tube/cache" "$NXT_TUB
 # Display stages (see sps_open_display in src/main.c): 0 = firmware SDL (/usr/trimui/lib) with GPU,
 # 1 = system SDL (/usr/lib) with GPU, 2 = firmware SDL with GPU, else CPU drawing. The app exits
 # with code 3 when a stage has no way to open the screen; the stage that works is remembered.
-LD_TRIMUI="$DIR/bin/tg5040:/usr/trimui/lib:${LD_LIBRARY_PATH:-}:/usr/lib:/lib"
-LD_SYSTEM="$DIR/bin/tg5040:/usr/lib:/lib:/usr/trimui/lib:${LD_LIBRARY_PATH:-}"
+# 2.8.5: the GPU driver of current Smart Pro S firmwares (libmali) needs a newer libstdc++ than the one
+# this app carries for old firmwares; found first, ours kept the GPU from loading and the whole screen
+# was drawn by the CPU (slow). Ours now only fills in when the firmware has none.
+LIBX="$DIR/bin/tg5040/fallback"
+if [ -f "$DIR/bin/tg5040/libstdc++.so.6" ]; then mkdir -p "$LIBX" && mv -f "$DIR/bin/tg5040/libstdc++.so.6" "$LIBX/"; fi
+FB=":$LIBX"; for D in /usr/lib /lib /usr/trimui/lib; do [ -e "$D/libstdc++.so.6" ] && FB=""; done
+LD_TRIMUI="$DIR/bin/tg5040:/usr/trimui/lib:${LD_LIBRARY_PATH:-}:/usr/lib:/lib$FB"
+LD_SYSTEM="$DIR/bin/tg5040:/usr/lib:/lib:/usr/trimui/lib:${LD_LIBRARY_PATH:-}$FB"
 STAGE_FILE="$STOCK_DATA/display-stage"
 STAGE=$(cat "$STAGE_FILE" 2>/dev/null); case "$STAGE" in 0|1|2) ;; *) STAGE=0 ;; esac
 # the firmware keeps keymon (volume, power, Home); the video driver it sets is kept too

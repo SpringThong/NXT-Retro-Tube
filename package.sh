@@ -21,7 +21,9 @@ DIST=$ROOT/dist; rm -rf "$DIST"; mkdir -p "$DIST/stage" "$DIST/ota"
 common() {   # $1 = pak dir, $2 = build (rom), $3 = pak template
     mkdir -p "$1/bin/tg5040" "$1/bin/yt-dlp-plugins"
     cp "$ROOT/build/$2/nxt-retro-tube.elf" "$1/bin/tg5040/"
-    case "$2" in muos|knulli|darkos) ;; *) cp "$ROOT/third_party/libstdc++.so.6" "$1/bin/tg5040/" ;; esac
+    case "$2" in muos|knulli|darkos) ;;
+        stock_sps) mkdir -p "$1/bin/tg5040/fallback"; cp "$ROOT/third_party/libstdc++.so.6" "$1/bin/tg5040/fallback/" ;;   # only when the firmware has none (launch.sh)
+        *) cp "$ROOT/third_party/libstdc++.so.6" "$1/bin/tg5040/" ;; esac
     cp "$RUNTIME/deno" "$1/bin/"; cp -a "$RUNTIME/yt-dlp-runtime" "$1/bin/"
     echo "$YTDLP_VERSION" > "$1/bin/yt-dlp-runtime/.nxt-version"; echo "$YTDLP_SHA" > "$1/bin/yt-dlp-runtime/.nxt-sha"; echo "$DENO_VERSION" > "$1/bin/.deno-version"
     cp -r "$ROOT/py/nxt" "$1/bin/yt-dlp-plugins/"
