@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define APP_NAME "NXT Retro Tube"
-#define APP_VERSION "2.8.3"
+#define APP_VERSION "2.8.4"
 #define ACC_SEND_HISTORY 1
 /* scanout.c: direct panel output (Smart Pro S, when SDL cannot open the panel) */
 bool Scanout_open(int *lw, int *lh);
@@ -295,6 +295,10 @@ bool Account_signedIn(void);
 double Account_resumeSeconds(const char *id, double duration);
 void Account_watchStart(const char *id, double pos, double dur, const char *track_pb, const char *track_wt);    /* 2.4.1: history / continue watching on the account */
 void Account_watchTime(const char *id, double pos, double dur, bool paused);
+void Account_watchEnd(const char *id, double pos, double dur);   /* closing report (2.8.4) */
+void Account_tick(Uint32 now);                                    /* history check when due (2.8.4) */
+bool Account_historyNews(char *out, size_t n);                    /* a history check result to show once */
+void Account_flush(void);                                         /* let queued reports go out before quitting */
 void Account_like(const char *id, bool on);
 void Account_likeStateFetch(const char *id);
 int Account_likeState(const char *id);
@@ -448,6 +452,7 @@ int Subs_packMB(int pack);
 const char *Subs_fontFor(const char *code, long *index);   /* NULL = app font */
 char *Innertube_get(const char *url, char *err, size_t en);
 char *Innertube_http(const char *url, const char *body, const char *headers, const char *ua, char *err, size_t en);
+char *Innertube_ping(const char *url, const char *headers, const char *ua, char *err, size_t en);
 char *Innertube_httpLong(const char *url, const char *body, const char *headers, const char *ua, int timeout_s, char *err, size_t en);
 /* extras.c (2.3.10) */
 typedef struct { double start, end; int cat; } SponsorSeg;

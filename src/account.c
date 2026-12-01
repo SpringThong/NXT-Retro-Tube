@@ -702,7 +702,40 @@ static int wq_n;
 static char w_vid[16], w_cpn[20], w_play[2048], w_time[2048];
 static double w_last_et;
 static char fb_play[1400], fb_time[1400];
-enum { WJ_START = 1, WJ_TIME, WJ_LIKE, WJ_SUB, WJ_LSTATE, WJ_CHANS };
+enum { WJ_START = 1, WJ_TIME, WJ_LIKE, WJ_SUB, WJ_LSTATE, WJ_CHANS, WJ_END, WJ_VERIFY };
+/* ---------- 2.8.4 (test): watch history both ways ----------
+ * Which way of reporting YouTube files into the account's history is not documented and changes, so
+ * the app finds out by itself: after a video was watched 30 s or more it reads the account's history
+ * (FEhistory, the list phones show) and looks for that video near the top. Ways that do not get it
+ * there twice in a row are left for the next one; the one that works is kept (data/history-sync.txt).
+ *   0  Samsung TV player answer, Samsung TV report fields (what 2.4.1-2.8.3 sent)
+ *   1  as 0, plus the visitor id of that answer on every report, and a closing report
+ *   2  the TV app of today (TVHTML5 live version), its own report fields, visitor id, closing report
+ *   3  Samsung TV answer asked without the anonymous visitor (account only), visitor id from the answer */
+#define HS_N 4
+static int hs_way, hs_fail[HS_N], hs_ok[HS_N]; static bool hs_loaded;
+static char w_visitor[256]; static int w_way;            /* the way used for the video being reported */
+static struct { char id[16]; Uint32 due; int way; double from, to; } hv[6];   /* history checks to do */
+static char hs_news[200];
+static void hv_collect(JSON_Value *v, char seen[10][16], int *n, int depth);
+static void hs_path(char *p, size_t n) { snprintf(p, n, "%s/history-sync.txt", paths.data); }
+static void hs_load(void) {
+    if (hs_loaded) return;
+    hs_loaded = true;
+    char p[1100]; hs_path(p, sizeof(p)); FILE *f = fopen(p, "r"); char line[120];
+    while (f && fgets(line, sizeof(line), f)) {
+        int a, b, c;
+        if (sscanf(line, "way %d", &a) == 1 && a >= 0 && a < HS_N) hs_way = a;
+        else if (sscanf(line, "stat %d %d %d", &a, &b, &c) == 3 && a >= 0 && a < HS_N) { hs_ok[a] = b; hs_fail[a] = c; }
+    }
+    if (f) fclose(f);
+}
+static void hs_save(void) {
+    char p[1100]; hs_path(p, sizeof(p)); FILE *f = fopen(p, "w"); if (!f) return;
+    fprintf(f, "way %d\n", hs_way);
+    for (int i = 0; i < HS_N; i++) fprintf(f, "stat %d %d %d\n", i, hs_ok[i], hs_fail[i]);
+    fclose(f);
+}
 static int ls_sub = -1;   /* is the account subscribed to that video's channel: -1 not known, 0, 1 (handed out once) */
 static char ls_id[16]; static int ls_val = -1;   /* like state of a video as the account sees it */
 static int find_bool(JSON_Value *v, const char *key, int depth) {   /* -1 when the key is nowhere */
@@ -762,11 +795,21 @@ static void ping(const char *base_url, const char *extra) {
         set_q(url, sizeof(url), "cplatform", "TV"); set_q(url, sizeof(url), "hl", S.lang ? "en_US" : "vi_VN"); set_q(url, sizeof(url), "cr", "VN");
         set_q(url, sizeof(url), "volume", "100"); set_q(url, sizeof(url), "muted", "0"); set_q(url, sizeof(url), "fmt", "136"); set_q(url, sizeof(url), "afmt", "140");
         char rt[24]; snprintf(rt, sizeof(rt), "%.3f", (SDL_GetTicks() - w_t0) / 1000.0); set_q(url, sizeof(url), "rt", rt); set_q(url, sizeof(url), "lact", "1500");
-    } else set_q(url, sizeof(url), "el", "detailpage");   /* without it the view is filed as a Short */
+    } else if (w_way == 2) {   /* the TV app of today (Cobalt on a Fire TV stick) */
+        set_q(url, sizeof(url), "c", "TVHTML5"); set_q(url, sizeof(url), "cver", tv_live_version()); set_q(url, sizeof(url), "cplayer", "UNIPLAYER");
+        set_q(url, sizeof(url), "cbrand", "Amazon"); set_q(url, sizeof(url), "cmodel", "AFTMM"); set_q(url, sizeof(url), "cos", "Android"); set_q(url, sizeof(url), "cosver", "7.1.2");
+        set_q(url, sizeof(url), "cplatform", "TV"); set_q(url, sizeof(url), "hl", S.lang ? "en_US" : "vi_VN"); set_q(url, sizeof(url), "cr", "VN");
+        set_q(url, sizeof(url), "volume", "100"); set_q(url, sizeof(url), "muted", "0"); set_q(url, sizeof(url), "fmt", "136"); set_q(url, sizeof(url), "afmt", "140");
+        char rt[24]; snprintf(rt, sizeof(rt), "%.3f", (SDL_GetTicks() - w_t0) / 1000.0); set_q(url, sizeof(url), "rt", rt); set_q(url, sizeof(url), "lact", "1500");
+        if (!strstr(url, "&el=") && !strstr(url, "?el=")) set_q(url, sizeof(url), "el", "leanback");
+    } else if (!strstr(url, "&el=") && !strstr(url, "?el=")) set_q(url, sizeof(url), "el", "detailpage");   /* without it the view is filed as a Short */
     snprintf(kv, sizeof(kv), "%s", extra);         /* "&a=1&b=2": each one replaces what the URL had */
     for (char *t = strtok(kv, "&"); t; t = strtok(NULL, "&")) { char *eq = strchr(t, '='); if (!eq) continue; *eq = 0; set_q(url, sizeof(url), t, eq + 1); }
-    char h[2600]; snprintf(h, sizeof(h), "%sOrigin: https://www.youtube.com\r\nReferer: https://www.youtube.com/tv\r\n", auth);
-    char *r = Innertube_http(url, NULL, h, w_samsung ? SAMSUNG_UA : TV_UA, err, sizeof(err));
+    char h[2900]; snprintf(h, sizeof(h), "%sOrigin: https://www.youtube.com\r\nReferer: https://www.youtube.com/tv\r\n", auth);
+    if (w_way >= 1 && w_visitor[0]) { size_t l = strlen(h); snprintf(h + l, sizeof(h) - l, "X-Goog-Visitor-Id: %s\r\n", w_visitor); }
+    /* exactly once: the report answers "204 No Content", which the general HTTP helper took for a failure
+     * and sent again without the certificate check, so every report reached YouTube twice (2.4.1-2.8.3) */
+    char *r = Innertube_ping(url, h, w_samsung ? SAMSUNG_UA : TV_UA, err, sizeof(err));
     if (!r && err[0] && !strstr(err, "204") && !strstr(err, "empty reply")) Log_msg("account ping: %s", err);
     free(r);
 }
@@ -926,11 +969,16 @@ static void do_job(int kind, const char *id, double pos, double dur, bool paused
         const char *live = tv_live_version();
         const char *clients[5][3] = {{"TVHTML5_SAMSUNG", "5.20260707", TV_NAME_ID}, {"TVHTML5_SAMSUNG_ACC", "5.20260707", TV_NAME_ID}, {"TVHTML5", live, TV_NAME_ID}, {"TVHTML5", TV_VERSION, TV_NAME_ID}, {"TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0", "85"}};
         static int good = -1;   /* the client that answered last time is asked first */
+        hs_load();
+        w_way = hs_way; w_visitor[0] = 0;
+        int first = w_way == 2 ? 2 : w_way == 3 ? 1 : 0;   /* the player answer this way reports with */
         snprintf(w_vid, sizeof(w_vid), "%s", id); new_cpn(); w_last_et = 0; w_play[0] = w_time[0] = 0; w_samsung = false;
         int sts0 = sts_get();
-        Log_msg("account history %s: signatureTimestamp %d", id, sts0);
-        for (int k = -1; k < 5 && !w_play[0]; k++) {
-            int c = k < 0 ? good : k;
+        Log_msg("account history %s: signatureTimestamp %d, way %d", id, sts0, w_way);
+        for (int k = -2; k < 5 && !w_play[0]; k++) {
+            int c = k == -2 ? first : k == -1 ? good : k;
+            if (k == -1 && good == first) continue;
+            if (k >= 0 && (c == good || c == first)) continue;
             if (c < 0 || (k >= 0 && c == good)) continue;
             if (c == 3 && !strcmp(live, TV_VERSION)) continue;
             char stsp[48] = ""; if (sts0 > 0) snprintf(stsp, sizeof(stsp), ",\"signatureTimestamp\":%d", sts0);
@@ -940,7 +988,12 @@ static void do_job(int kind, const char *id, double pos, double dur, bool paused
             JSON_Object *o = json_value_get_object(v);
             const char *p = json_object_dotget_string(o, "playbackTracking.videostatsPlaybackUrl.baseUrl");
             const char *t = json_object_dotget_string(o, "playbackTracking.videostatsWatchtimeUrl.baseUrl");
-            if (p) { snprintf(w_play, sizeof(w_play), "%s", p); good = c; w_samsung = c <= 1; w_t0 = SDL_GetTicks(); Log_msg("account history %s: tracking from %s %s", id, clients[c][0], clients[c][1]); }
+            if (p) {
+                snprintf(w_play, sizeof(w_play), "%s", p); good = c; w_samsung = c <= 1 && w_way != 2; w_t0 = SDL_GetTicks();
+                const char *vd = json_object_dotget_string(o, "responseContext.visitorData");
+                if (vd && strlen(vd) < sizeof(w_visitor)) snprintf(w_visitor, sizeof(w_visitor), "%s", vd);
+                Log_msg("account history %s: tracking from %s %s%s", id, clients[c][0], clients[c][1], w_visitor[0] ? " (with its visitor id)" : "");
+            }
             if (t) snprintf(w_time, sizeof(w_time), "%s", t);
             if (!p) Log_msg("account history %s: %s %s player has no tracking (%s %s)", id, clients[c][0], clients[c][1],
                             v ? json_object_dotget_string(o, "playabilityStatus.status") ? json_object_dotget_string(o, "playabilityStatus.status") : "?" : "error",
@@ -957,12 +1010,45 @@ static void do_job(int kind, const char *id, double pos, double dur, bool paused
             for (const char *q = strchr(w_play, '?'); q && *q && kn + 40 < sizeof(keys); ) { const char *k = q + 1, *e = strchr(k, '='); if (!e) break; kn += snprintf(keys + kn, sizeof(keys) - kn, "%.*s ", (int)(e - k > 20 ? 20 : e - k), k); q = strchr(e, '&'); }
             Log_msg("account history: %s marked watched (%.40s… keys: %s)", id, w_play, keys);
         }
-    } else if (kind == WJ_TIME) {
+        /* look in the account's history a while later */
+        pthread_mutex_lock(&wlock);
+        {   const char *q = getenv("NXT_TUBE_HS_DUE"); unsigned wait = q ? (unsigned)atoi(q) * 1000u : 150000u;   /* QA: a shorter wait */
+            int k = 0; for (int i = 1; i < 6; i++) if (!hv[i].id[0] || (hv[k].id[0] && hv[i].due < hv[k].due)) k = i;   /* a free slot, else the oldest */
+            if (!hv[0].id[0]) k = 0;
+            snprintf(hv[k].id, sizeof(hv[k].id), "%s", id); hv[k].due = SDL_GetTicks() + wait; if (!hv[k].due) hv[k].due = 1;
+            hv[k].way = w_way; hv[k].from = pos; hv[k].to = pos; }
+        pthread_mutex_unlock(&wlock);
+    } else if (kind == WJ_TIME || kind == WJ_END) {
         if (strcmp(id, w_vid) || !w_time[0]) return;
+        pthread_mutex_lock(&wlock); for (int i = 0; i < 6; i++) if (!strcmp(hv[i].id, id) && pos > hv[i].to) hv[i].to = pos; pthread_mutex_unlock(&wlock);
+        if (kind == WJ_END && w_way == 0) return;            /* way 0: as before, no closing report */
         double st = w_last_et < pos ? w_last_et : pos;
-        snprintf(extra, sizeof(extra), "&cmt=%.3f&st=%.3f&et=%.3f&len=%.3f&state=%s&final=0", pos, st, pos, dur, paused ? "paused" : "playing");
+        snprintf(extra, sizeof(extra), "&cmt=%.3f&st=%.3f&et=%.3f&len=%.3f&state=%s&final=%d", pos, st, pos, dur,
+                 kind == WJ_END ? "paused" : paused ? "paused" : "playing", kind == WJ_END);
         ping(w_time, extra);
         w_last_et = pos;
+        if (kind == WJ_END) Log_msg("account history %s: closing report at %.0f s", id, pos);
+    } else if (kind == WJ_VERIFY) {
+        snprintf(extra, sizeof(extra), "\"browseId\":\"FEhistory\"");
+        JSON_Value *v = tv_call("browse", extra, err, sizeof(err));
+        if (!v) { Log_msg("history check %s: could not read the account's history (%s)", id, err); return; }
+        char seen[10][16]; int n = 0; hv_collect(v, seen, &n, 0);
+        json_value_free(v);
+        bool found = false; for (int i = 0; i < n; i++) if (!strcmp(seen[i], id)) found = true;
+        int way = (int)pos;
+        hs_load();
+        if (found) { hs_ok[way]++; hs_fail[way] = 0; hs_way = way; }
+        else if (n > 0) {
+            hs_fail[way]++;
+            if (hs_fail[way] >= 2 && hs_way == way) { hs_way = (way + 1) % HS_N; hs_fail[hs_way] = 0; }
+        }
+        hs_save();
+        Log_msg("history check %s (way %d): %s (%d newest items read)%s", id, way, found ? "IN the account's history" : n ? "not in the account's history" : "history empty or unreadable", n,
+                !found && hs_way != way ? ", the next videos try another way" : "");
+        pthread_mutex_lock(&wlock);
+        if (found) snprintf(hs_news, sizeof(hs_news), "Lịch sử xem: đã lên tài khoản Google (cách %d) ✓", way);
+        else if (n) snprintf(hs_news, sizeof(hs_news), "Lịch sử xem: tài khoản chưa nhận (cách %d)%s", way, hs_way != way ? " · video sau thử cách khác" : "");
+        pthread_mutex_unlock(&wlock);
     } else if (kind == WJ_LIKE) {
         snprintf(extra, sizeof(extra), "\"target\":{\"videoId\":\"%s\"}", id);
         JSON_Value *v = tv_call(on ? "like/like" : "like/removelike", extra, err, sizeof(err));
@@ -986,6 +1072,21 @@ static void do_job(int kind, const char *id, double pos, double dur, bool paused
         Log_msg("account %ssubscribe %s: %s", on ? "" : "un", id, v ? "ok" : err);
         json_value_free(v);
     }
+}
+static void hv_collect(JSON_Value *v, char seen[10][16], int *n, int depth) {   /* the first 10 video ids, in order */
+    if (depth > 40 || *n >= 10) return;
+    JSON_Object *o = json_value_get_object(v);
+    if (o) {
+        const char *id = json_object_get_string(o, "videoId");
+        if (id && strlen(id) == 11) {
+            bool dup = false; for (int i = 0; i < *n; i++) if (!strcmp(seen[i], id)) dup = true;
+            if (!dup) snprintf(seen[(*n)++], 16, "%s", id);
+        }
+        for (size_t i = 0; i < json_object_get_count(o) && *n < 10; i++) hv_collect(json_object_get_value_at(o, i), seen, n, depth + 1);
+        return;
+    }
+    JSON_Array *a = json_value_get_array(v);
+    for (size_t i = 0; a && i < json_array_get_count(a) && *n < 10; i++) hv_collect(json_array_get_value(a, i), seen, n, depth + 1);
 }
 static void *w_thread(void *u) {
     (void)u;
@@ -1017,6 +1118,26 @@ void Account_watchStart(const char *id, double pos, double dur, const char *trac
     queue_job(WJ_START, id, pos, dur, false, true);
 }
 void Account_watchTime(const char *id, double pos, double dur, bool paused) { queue_job(WJ_TIME, id, pos, dur, paused, true); }
+void Account_watchEnd(const char *id, double pos, double dur) { queue_job(WJ_END, id, pos, dur, true, true); }
+/* main loop: start the history check once it is due (only when the video was watched 30 s or more) */
+void Account_tick(Uint32 now) {
+    pthread_mutex_lock(&wlock);
+    int k = -1; for (int i = 0; i < 6; i++) if (hv[i].id[0] && (Sint32)(now - hv[i].due) >= 0) { k = i; break; }
+    char id[16] = ""; int way = 0; double watched = 0;
+    if (k >= 0) { snprintf(id, sizeof(id), "%s", hv[k].id); way = hv[k].way; watched = hv[k].to - hv[k].from; hv[k].id[0] = 0; }
+    pthread_mutex_unlock(&wlock);
+    if (k < 0) return;
+    if (watched < 30) { Log_msg("history check %s: watched only %.0f s, no check", id, watched); return; }
+    queue_job(WJ_VERIFY, id, way, 0, false, true);
+}
+bool Account_historyNews(char *out, size_t n) {
+    pthread_mutex_lock(&wlock); bool r = hs_news[0] != 0; if (r) { snprintf(out, n, "%s", hs_news); hs_news[0] = 0; } pthread_mutex_unlock(&wlock);
+    return r;
+}
+/* before the app closes: let the closing report go out (at most 1.5 s) */
+void Account_flush(void) {
+    for (int i = 0; i < 30; i++) { pthread_mutex_lock(&wlock); int n = wq_n; pthread_mutex_unlock(&wlock); if (!n) break; SDL_Delay(50); }
+}
 void Account_like(const char *id, bool on) { queue_job(WJ_LIKE, id, 0, 0, false, on); }
 void Account_channelsFetch(void) { queue_job(WJ_CHANS, "channels", 0, 0, false, false); }
 int Account_channelsTake(VideoItem *out, int max) {

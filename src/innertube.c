@@ -74,6 +74,13 @@ static char *http_any(const char *url, const char *body, const char *headers, co
 }
 
 char *Innertube_http(const char *url, const char *body, const char *headers, const char *ua, char *err, size_t en) { return http_any(url, body, headers, ua, err, en); }
+/* a report that answers with no body (204): sent once; again without the certificate check only
+ * when the first try did not reach the server (wrong clock) */
+char *Innertube_ping(const char *url, const char *headers, const char *ua, char *err, size_t en) {
+    char *r = http_req(url, NULL, headers, ua, true, err, en);
+    if (!r && !strstr(err, "empty reply")) r = http_req(url, NULL, headers, ua, false, err, en);
+    return r;
+}
 char *Innertube_httpLong(const char *url, const char *body, const char *headers, const char *ua, int timeout_s, char *err, size_t en) {
     http_timeout_s = timeout_s;
     char *r = http_req(url, body, headers, ua, true, err, en);

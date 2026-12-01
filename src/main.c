@@ -209,7 +209,7 @@ static struct {
     char subLocalId[40]; Uint32 subLocalAt;   /* channel just (un)subscribed here: the account's answer lags a few minutes */
     /* 2.4.1 */
     bool loungePanel; char loungeCode[32], loungeMsg[200]; int loungeState; double loungeSeek; Uint32 loungeReportAt; int loungeLastState;
-    char accWatchId[16]; Uint32 accPingAt; bool accStarted; int accLastState;
+    char accWatchId[16]; Uint32 accPingAt; bool accStarted; int accLastState; double accLastPos, accLastDur;
     VideoList likedList; int likedJob; Uint32 likedAt; bool likedDirty;   /* Library › Đã thích (the Google account's Liked videos) */
     int radioJob; bool radioThenNext; bool fMusic; Uint32 ncNext; int ncNew; int autodlToday, autodlDay;
     /* overlays */
@@ -4142,11 +4142,19 @@ static void update(void) {
     /* watch history to the account, sent the way the Samsung TV app does. YouTube takes the reports but
      * (11/2026) files them only now and then; kept as it is in case that changes on their side. */
     if (ACC_SEND_HISTORY && A.hasCur && Account_signedIn() && S.acc_history && !st.live && st.duration > 0 && !K.enabled) {
-        if (strcmp(A.accWatchId, A.cur.id)) { snprintf(A.accWatchId, sizeof(A.accWatchId), "%s", A.cur.id); A.accStarted = false; A.accPingAt = now + 4000; }
+        if (strcmp(A.accWatchId, A.cur.id)) {
+            if (A.accStarted && A.accWatchId[0]) Account_watchEnd(A.accWatchId, A.accLastPos, A.accLastDur);   /* the one before: closing report (2.8.4) */
+            snprintf(A.accWatchId, sizeof(A.accWatchId), "%s", A.cur.id); A.accStarted = false; A.accPingAt = now + 4000;
+        }
         int sst = st.state == PS_PLAYING ? 1 : st.state == PS_PAUSED ? 2 : 0;
-        if (!A.accStarted && st.state == PS_PLAYING && (Sint32)(now - A.accPingAt) >= 0) { Account_watchStart(A.cur.id, st.position, st.duration, A.streamReady ? A.stream.track_pb : "", A.streamReady ? A.stream.track_wt : ""); A.accStarted = true; A.accPingAt = now + 20000; }
+        if (!A.accStarted && st.state == PS_PLAYING && (Sint32)(now - A.accPingAt) >= 0) { Account_watchStart(A.cur.id, st.position, st.duration, A.streamReady ? A.stream.track_pb : "", A.streamReady ? A.stream.track_wt : ""); A.accStarted = true; A.accPingAt = now + 10000; }   /* first watch-time report after 10 s, like the TV app */
         else if (A.accStarted && sst && ((Sint32)(now - A.accPingAt) >= 0 || sst != A.accLastState)) { Account_watchTime(A.cur.id, st.position, st.duration, sst == 2); A.accPingAt = now + 30000; }
         A.accLastState = sst;
+        if (sst) { A.accLastPos = st.position; A.accLastDur = st.duration; }
+    }
+    if (Account_signedIn()) {
+        Account_tick(now);
+        char hn[200]; if (Account_historyNews(hn, sizeof(hn))) toast("%s", hn);
     }
     lounge_tick(now, &st);
     if (A.hasCur && st.state == PS_PLAYING && !st.live) {
@@ -4503,6 +4511,7 @@ int main(int argc, char **argv) {
     Sys_quit();
     Sys_stockQuit();
     save_history(); Store_save(); Settings_save(); Kids_save();
+    if (A.accStarted && A.accWatchId[0] && Account_signedIn()) { Account_watchEnd(A.accWatchId, A.accLastPos, A.accLastDur); Account_flush(); }   /* closing report (2.8.4) */
     Player_close();
     Thumbs_quit();
     Yt_quit();
