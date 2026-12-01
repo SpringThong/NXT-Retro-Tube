@@ -153,7 +153,7 @@ static void hw_take(VideoPicture *pic, int cur, double drop) {
     if (half) { av_frame_free(&o); o = half; }
     pthread_mutex_lock(&P.lock);
     P.decoded++;
-    while (!atomic_load(&P.quit) && P.serial == cur && P.fcount >= VFRAMES && !P.vswitch) pthread_cond_wait(&P.cond, &P.lock);
+    wait_room(cur);
     if (atomic_load(&P.quit) || P.serial != cur || P.vswitch) { pthread_mutex_unlock(&P.lock); av_frame_free(&o); return; }
     int slot = (P.fhead + P.fcount) % VFRAMES;
     if (!P.frames[slot]) P.frames[slot] = av_frame_alloc();

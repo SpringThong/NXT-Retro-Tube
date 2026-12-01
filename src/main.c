@@ -116,7 +116,7 @@ typedef struct {
 } Feed;
 
 enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_BALANCE, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_YTDLP_AUTO, SET_HWDEC, SET_NEWBADGE, SET_AUTODL, SET_HOME,
-       SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE, SET_YTDLP, SET_YTDLP_BACK, SET_HISTEST,
+       SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE, SET_YTDLP, SET_YTDLP_BACK,
        SET_CACHE, SET_HISTORY, SET_SEARCHES, SET_VERSION, SET_ABOUT, SET_ICON, SET_COUNT };
 #ifdef NXT_TUBE_ROM_NXREDUX
 #define SET_ROWS SET_COUNT          /* Tools-menu icon: NX Redux launcher only */
@@ -129,7 +129,7 @@ enum { G_ACCOUNT, G_PLAY, G_AUDIO, G_SUBS, G_UI, G_STORAGE, G_SYSTEM, G_KIDS, G_
 static const char *GROUP_LABEL[G_N] = {"Tài khoản & kênh", "Phát video", "Âm thanh", "Phụ đề", "Giao diện", "Tải về & bộ nhớ", "Pin, phím & hệ thống", "Chế độ trẻ em", "Cập nhật & giới thiệu", "Hướng dẫn phím"};
 static const char *GROUP_ICON[G_N] = {"users", "play", "headphones", "captions", "sliders-horizontal", "download", "gauge", "house", "thumbs-up", "list-video"};
 static const int GROUP_ROWS[G_N][8] = {
-    {SET_ACCOUNT, SET_ACCHIST, SET_HISTEST, SET_LOUNGE, SET_IMPORT, SET_NEWBADGE, SET_AUTODL, -1},
+    {SET_ACCOUNT, SET_ACCHIST, SET_LOUNGE, SET_IMPORT, SET_NEWBADGE, SET_AUTODL, -1},
     {SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_FPS60, SET_HWDEC, SET_SPONSOR, SET_SLEEP_ACT, -1},
     {SET_AUDIO, SET_BOTTOM, SET_EQ, SET_BOOST, SET_BALANCE, SET_VOICE, SET_AVSYNC, -1},
     {SET_SUBS, SET_SUBLANG, SET_SUBSIZE, -1},
@@ -209,7 +209,7 @@ static struct {
     char subLocalId[40]; Uint32 subLocalAt;   /* channel just (un)subscribed here: the account's answer lags a few minutes */
     /* 2.4.1 */
     bool loungePanel; char loungeCode[32], loungeMsg[200]; int loungeState; double loungeSeek; Uint32 loungeReportAt; int loungeLastState;
-    char accWatchId[16]; Uint32 accPingAt; bool accStarted; int accLastState; double accLastPos, accLastDur;
+    char accWatchId[16]; Uint32 accPingAt; bool accStarted; int accLastState;
     VideoList likedList; int likedJob; Uint32 likedAt; bool likedDirty;   /* Library › Đã thích (the Google account's Liked videos) */
     int radioJob; bool radioThenNext; bool fMusic; Uint32 ncNext; int ncNew; int autodlToday, autodlDay;
     /* overlays */
@@ -1609,22 +1609,6 @@ static void setting_action(int row) {
             if (st == YTDLP_CHECKING || st == YTDLP_DOWNLOADING || st == YTDLP_TESTING) { toast("%s", Ytdlp_message()); return; }
             Ytdlp_checkNow(); toast("Đang kiểm tra yt-dlp mới…"); return;
         }
-        case SET_HISTEST: {
-            char m[220]; int st = Account_historyQuickState(m, sizeof(m));
-            if (!Account_signedIn()) { toast("Đăng nhập Google trước (dòng Tài khoản Google ở trên)"); return; }
-            if (st == 1) { toast("%s", m); return; }
-            static char ids[48][16]; static int lens[48]; int n = 0;
-            const VideoList *ls[4] = {&A.feed[A.tab].list, &A.queue, &A.found, &A.feed[0].list};
-            for (int l = 0; l < 4; l++) for (int i = 0; i < ls[l]->count && n < 48; i++) {
-                const VideoItem *v = &ls[l]->items[i];
-                if (v->live || strlen(v->id) != 11 || (v->duration > 0 && v->duration < 60)) continue;
-                bool dup = false; for (int k = 0; k < n; k++) if (!strcmp(ids[k], v->id)) dup = true;
-                if (!dup) { snprintf(ids[n], 16, "%s", v->id); lens[n] = v->duration; n++; }
-            }
-            if (!n) { toast("Mở trang chủ (hoặc tìm kiếm) để có vài video rồi thử lại"); return; }
-            if (Account_historyQuickTest((const char (*)[16])ids, lens, n)) toast("Bắt đầu thử 4 cách · khoảng 3–4 phút, cứ dùng app bình thường");
-            return;
-        }
         case SET_YTDLP_BACK: {
             const char *pv = Ytdlp_prevVersion();
             if (!pv) { toast("Chưa có bản yt-dlp trước để quay về"); return; }
@@ -2202,6 +2186,18 @@ static void draw_nav(int active, int focus_sel) {
     D_text(F_PIXEL, 20, KN(K_L2), 6, 708, C_DIM, 0, AL_LEFT);
     D_text(F_PIXEL, 20, KN(K_R2), SCREEN_W - 6, 708, C_DIM, 0, AL_RIGHT);
 }
+/* the screen is drawn by the CPU (Smart Pro S): every redraw and every video picture costs much more */
+static bool cpu_ui(void) {
+    static SDL_Renderer *for_r; static bool soft;
+    if (for_r != A.ren) { SDL_RendererInfo ri; for_r = A.ren; soft = A.ren && !SDL_GetRendererInfo(A.ren, &ri) && (ri.flags & SDL_RENDERER_SOFTWARE); }
+    return soft;
+}
+/* the video's size on screen (layout units) -> panel pixels, for the CPU-drawn picture conversion */
+static void video_target(int w, int h) {
+    float sx = 1, sy = 1; SDL_RenderGetScale(A.ren, &sx, &sy);
+    if (sx <= 0) sx = 1; if (sy <= 0) sy = 1;
+    Player_setTargetSize((int)(w * sx + 0.5f), (int)(h * sy + 0.5f));
+}
 /* status for drawing: a seek still being collected shows its target already */
 static void ui_status(PlayerStatus *st) {
     Player_status(st);
@@ -2210,6 +2206,7 @@ static void ui_status(PlayerStatus *st) {
 static void draw_mini(void) {
     D_rect(0, 608, SCREEN_W, 84, C_SURFACE); D_rect(0, 608, SCREEN_W, 2, C_BLACK);
     SDL_Texture *t; int w, h;
+    video_target(128, 72);
     Player_present(A.ren, &t, &w, &h);
     PlayerStatus st; ui_status(&st);
     SDL_Rect v = {12, 614, 128, 72};
@@ -2700,13 +2697,6 @@ static void setting_text(int row, char *label, size_t ln, char *value, size_t vn
             else if (st == YTDLP_CHECKING || st == YTDLP_TESTING) snprintf(value, vn, "%s", "…");
             else snprintf(value, vn, "%s", Ytdlp_version());
             snprintf(note, nn, "%s", st == YTDLP_IDLE ? T("Phần đọc video YouTube · bấm A để kiểm tra bản mới ngay") : Ytdlp_message());
-            break;
-        }
-        case SET_HISTEST: {
-            char m[220]; int st = Account_historyQuickState(m, sizeof(m));
-            snprintf(label, ln, "%s", T("Thử gửi lịch sử xem (nhanh)"));
-            snprintf(value, vn, "%s", st == 1 ? "…" : st == 2 ? T("Xong") : T("Thử"));
-            snprintf(note, nn, "%s", st ? m : T("Thử cùng lúc 4 cách gửi lịch sử xem lên tài khoản Google với 4 video chưa xem, khoảng 3–4 phút · cách nào được thì dùng luôn"));
             break;
         }
         case SET_YTDLP_BACK: {
@@ -3283,6 +3273,7 @@ static void draw_watch(void) {
     PlayerStatus st; ui_status(&st);
     SDL_Rect a = {24, 24, 640, 360};
     SDL_Texture *t; int w, h;
+    video_target(a.w, a.h);
     Player_present(A.ren, &t, &w, &h);
     if (st.audio_only && st.state != PS_IDLE && st.state != PS_ERROR && !A.watchErr[0]) draw_music(a, &st, false);
     else if (st.audio_only || !t || st.state == PS_IDLE) {
@@ -3392,6 +3383,7 @@ static void draw_full(void) {
     int fvh = SCREEN_W * 9 / 16; if (fvh > SCREEN_H) fvh = SCREEN_H;
     SDL_Rect a = {0, (SCREEN_H - fvh) / 2, SCREEN_W, fvh};
     SDL_Texture *t; int w, h;
+    if (ZOOM_STEP[A.zoomIx] > 1.01f) Player_setTargetSize(0, 0); else video_target(SCREEN_W, SCREEN_H);   /* zoomed: full detail */
     Player_present(A.ren, &t, &w, &h);
     if (st.audio_only && st.state != PS_IDLE && st.state != PS_ERROR && !A.watchErr[0]) draw_music((SDL_Rect){0, 0, SCREEN_W, SCREEN_H}, &st, true);
     else if (st.audio_only || !t) {
@@ -4165,19 +4157,11 @@ static void update(void) {
     /* watch history to the account, sent the way the Samsung TV app does. YouTube takes the reports but
      * (11/2026) files them only now and then; kept as it is in case that changes on their side. */
     if (ACC_SEND_HISTORY && A.hasCur && Account_signedIn() && S.acc_history && !st.live && st.duration > 0 && !K.enabled) {
-        if (strcmp(A.accWatchId, A.cur.id)) {
-            if (A.accStarted && A.accWatchId[0]) Account_watchEnd(A.accWatchId, A.accLastPos, A.accLastDur);   /* the one before: closing report (2.8.4) */
-            snprintf(A.accWatchId, sizeof(A.accWatchId), "%s", A.cur.id); A.accStarted = false; A.accPingAt = now + 4000;
-        }
+        if (strcmp(A.accWatchId, A.cur.id)) { snprintf(A.accWatchId, sizeof(A.accWatchId), "%s", A.cur.id); A.accStarted = false; A.accPingAt = now + 4000; }
         int sst = st.state == PS_PLAYING ? 1 : st.state == PS_PAUSED ? 2 : 0;
-        if (!A.accStarted && st.state == PS_PLAYING && (Sint32)(now - A.accPingAt) >= 0) { Account_watchStart(A.cur.id, st.position, st.duration, A.streamReady ? A.stream.track_pb : "", A.streamReady ? A.stream.track_wt : ""); A.accStarted = true; A.accPingAt = now + 10000; }   /* first watch-time report after 10 s, like the TV app */
+        if (!A.accStarted && st.state == PS_PLAYING && (Sint32)(now - A.accPingAt) >= 0) { Account_watchStart(A.cur.id, st.position, st.duration, A.streamReady ? A.stream.track_pb : "", A.streamReady ? A.stream.track_wt : ""); A.accStarted = true; A.accPingAt = now + 20000; }
         else if (A.accStarted && sst && ((Sint32)(now - A.accPingAt) >= 0 || sst != A.accLastState)) { Account_watchTime(A.cur.id, st.position, st.duration, sst == 2); A.accPingAt = now + 30000; }
         A.accLastState = sst;
-        if (sst) { A.accLastPos = st.position; A.accLastDur = st.duration; }
-    }
-    if (Account_signedIn()) {
-        Account_tick(now);
-        char hn[200]; if (Account_historyNews(hn, sizeof(hn))) toast("%s", hn);
     }
     lounge_tick(now, &st);
     if (A.hasCur && st.state == PS_PLAYING && !st.live) {
@@ -4277,7 +4261,7 @@ static void update(void) {
             if (A.hoverJob && A.hoverJob != A.resolveJob && Yt_state(A.hoverJob) == JOB_NONE) Yt_forget(A.hoverJob);
             A.hoverJob = 0;
             snprintf(A.hoverId, sizeof(A.hoverId), "%s", hover->id); A.hoverSince = now; A.prefetched = false;
-        } else if (!A.prefetched && now - A.hoverSince > 400) {
+        } else if (!A.prefetched && now - A.hoverSince > (decoding && cpu_ui() ? 800u : 400u)) {
             A.prefetched = true;
             if (wants_prefetch(hover)) A.hoverJob = Yt_resolve(hover->id, false);
         }
@@ -4293,6 +4277,7 @@ static void update(void) {
         return;
     }
     if (at < 0 || now - A.hoverSince < 400) return;   /* only where the cursor rests */
+    if (decoding && cpu_ui()) return;                   /* CPU-drawn and a video plays: only the one under the cursor */
     for (int i = at + 1; i < list->count && i <= at + 2; i++)
         if (wants_prefetch(&list->items[i])) { A.warmJob = Yt_resolve(list->items[i].id, false); break; }
 }
@@ -4519,6 +4504,7 @@ int main(int argc, char **argv) {
             bool loading = A.resolveJob || pst.state == PS_BUFFERING || pst.state == PS_LOADING;
             bool due;
             if (active) due = true;
+            else if (playing && cpu_ui() && A.screen != SC_WATCH && A.screen != SC_FULL) due = now - last_draw >= 250;   /* CPU-drawn: the small player needs ~4 pictures a second, not a full-screen redraw for every one (2.8.5) */
             else if (playing) due = Player_frameDue() || now - last_draw >= 250;
             else due = now - last_draw >= (Uint32)(loading ? 66 : 100);
             if (!due) { SDL_Delay(playing ? 3 : 8); continue; }
@@ -4534,7 +4520,6 @@ int main(int argc, char **argv) {
     Sys_quit();
     Sys_stockQuit();
     save_history(); Store_save(); Settings_save(); Kids_save();
-    if (A.accStarted && A.accWatchId[0] && Account_signedIn()) { Account_watchEnd(A.accWatchId, A.accLastPos, A.accLastDur); Account_flush(); }   /* closing report (2.8.4) */
     Player_close();
     Thumbs_quit();
     Yt_quit();

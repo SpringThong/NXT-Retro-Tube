@@ -422,6 +422,21 @@ static void *audio_thread(void *u) {
 }
 
 /* ---------- video ---------- */
+/* Wait for room in the picture queue. When nobody shows the pictures (another screen, the small
+ * player, a CPU-drawn UI busy redrawing), the oldest ones whose time has passed are dropped here,
+ * so the decoder keeps pace with the sound instead of stalling and falling seconds behind (2.8.5).
+ * Called with P.lock held. */
+static void wait_room(int cur) {
+    while (!atomic_load(&P.quit) && P.serial == cur && P.fcount >= VFRAMES && !P.vswitch) {
+        if (P.started && !P.paused && P.fpts[P.fhead] < now_position_locked() - 0.12) {
+            av_frame_unref(P.frames[P.fhead]); P.fhead = (P.fhead + 1) % VFRAMES; P.fcount--; P.dropped++;
+            continue;
+        }
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 20 * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        pthread_cond_timedwait(&P.cond, &P.lock, &ts);
+    }
+}
 /* an overload while showing 60 fps: 30 for now (back to 60 later); 1080p at 50/60 that keeps
  * overloading (3 times in a minute) is reported so the app can move to 720p60 (2.8.3) */
 static void overload(const char *why) {
@@ -547,7 +562,7 @@ static void *video_thread(void *u) {
             if (pts >= 0 && pts < drop - 0.001) { av_frame_unref(fr); continue; }
             pthread_mutex_lock(&P.lock);
             P.decoded++;
-            while (!atomic_load(&P.quit) && P.serial == cur && P.fcount >= VFRAMES && !P.vswitch) pthread_cond_wait(&P.cond, &P.lock);
+            wait_room(cur);
             if (atomic_load(&P.quit) || P.serial != cur || P.vswitch) { pthread_mutex_unlock(&P.lock); av_frame_unref(fr); break; }
             int slot = (P.fhead + P.fcount) % VFRAMES;
             if (!P.frames[slot]) P.frames[slot] = av_frame_alloc();
@@ -1295,7 +1310,45 @@ bool Player_active(void) { pthread_mutex_lock(&P.lock); bool a = P.active; pthre
 
 void Player_releaseTexture(void) { if (frame_tex) SDL_DestroyTexture(frame_tex); frame_tex = NULL; tex_w = tex_h = 0; }
 
+/* CPU-drawn screens (Smart Pro S, 2.8.5): SDL's own YUV texture turned every 720p picture into RGB
+ * in plain C (~28 ms a picture there). Instead the picture is converted here by FFmpeg (ARM NEON when
+ * the size stays the same) straight to the size it is shown at, so the blit is a plain copy, and a
+ * picture shown small (the mini player) costs next to nothing. */
+static int tgt_w, tgt_h;                 /* size on screen in panel pixels; 0 = the picture's own size */
+static int soft_ren = -1;                /* the renderer draws with the CPU */
+static SDL_Renderer *soft_for;
+void Player_setTargetSize(int w, int h) { tgt_w = w; tgt_h = h; }
+static bool upload_soft(SDL_Renderer *r, AVFrame *f) {
+    int dw = f->width, dh = f->height;
+    if (tgt_w > 0 && tgt_h > 0 && (tgt_w < dw || tgt_h < dh)) {
+        double sc = fmin((double)tgt_w / f->width, (double)tgt_h / f->height);
+        dw = (int)(f->width * sc + 0.5) & ~1; dh = (int)(f->height * sc + 0.5) & ~1;
+        if (dw < 16) dw = 16; if (dh < 16) dh = 16;
+    }
+    if (!frame_tex || tex_yuv || tex_w != dw || tex_h != dh) {
+        if (frame_tex) SDL_DestroyTexture(frame_tex);
+        frame_tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, dw, dh);
+        if (!frame_tex) return false;
+        SDL_SetTextureBlendMode(frame_tex, SDL_BLENDMODE_NONE);
+        tex_yuv = false; tex_w = dw; tex_h = dh;
+    }
+    P.sws = sws_getCachedContext(P.sws, f->width, f->height, f->format, dw, dh, AV_PIX_FMT_BGRA,
+                                 dw == f->width && dh == f->height ? SWS_POINT : SWS_FAST_BILINEAR, NULL, NULL, NULL);
+    if (!P.sws) return false;
+    void *px; int pitch;
+    if (SDL_LockTexture(frame_tex, NULL, &px, &pitch)) return false;
+    uint8_t *dst[4] = {px, NULL, NULL, NULL}; int dls[4] = {pitch, 0, 0, 0};
+    sws_scale(P.sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, dst, dls);
+    SDL_UnlockTexture(frame_tex);
+    return true;
+}
 static bool upload(SDL_Renderer *r, AVFrame *f) {
+    if (soft_for != r) {
+        SDL_RendererInfo ri; soft_for = r;
+        soft_ren = !SDL_GetRendererInfo(r, &ri) && (ri.flags & SDL_RENDERER_SOFTWARE);
+        if (soft_ren) Log_msg("video: CPU-drawn screen, pictures converted to their size on screen");
+    }
+    if (soft_ren > 0) return upload_soft(r, f);
     if (!frame_tex || tex_w != f->width || tex_h != f->height) {
         if (frame_tex) SDL_DestroyTexture(frame_tex);
         tex_yuv = true;

@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define APP_NAME "NXT Retro Tube"
-#define APP_VERSION "2.8.4b"
+#define APP_VERSION "2.8.5"
 #define ACC_SEND_HISTORY 1
 /* scanout.c: direct panel output (Smart Pro S, when SDL cannot open the panel) */
 bool Scanout_open(int *lw, int *lh);
@@ -150,6 +150,7 @@ bool Yt_cachedStream(const char *id, StreamInfo *out); /* fresh resolve cache */
 bool Yt_isResolving(const char *id);
 bool Yt_hasStream(const char *id);
 void Player_setBalance(int balance);                /* -100 left … +100 right */
+void Player_setTargetSize(int w, int h);           /* CPU-drawn screens: size the video is shown at (panel pixels) */
 void Player_setHwDecode(bool on);                   /* A133 hardware H.264 decoder (2.8.3, test) */
 bool Player_hwCrashed(void);                        /* the last start died in the hardware decoder */
 bool Player_takeOverload(void);                     /* 1080p 50/60 fps keeps overloading: move to 720p60 */
@@ -295,12 +296,6 @@ bool Account_signedIn(void);
 double Account_resumeSeconds(const char *id, double duration);
 void Account_watchStart(const char *id, double pos, double dur, const char *track_pb, const char *track_wt);    /* 2.4.1: history / continue watching on the account */
 void Account_watchTime(const char *id, double pos, double dur, bool paused);
-void Account_watchEnd(const char *id, double pos, double dur);   /* closing report (2.8.4) */
-void Account_tick(Uint32 now);                                    /* history check when due (2.8.4) */
-bool Account_historyNews(char *out, size_t n);                    /* a history check result to show once */
-void Account_flush(void);
-bool Account_historyQuickTest(const char ids[][16], const int *lens, int n);   /* 2.8.4b: try the four ways at once */
-int Account_historyQuickState(char *msg, size_t n);   /* 0 idle, 1 running, 2 done */                                         /* let queued reports go out before quitting */
 void Account_like(const char *id, bool on);
 void Account_likeStateFetch(const char *id);
 int Account_likeState(const char *id);
