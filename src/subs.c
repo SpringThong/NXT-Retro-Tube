@@ -168,7 +168,10 @@ static void *fetch_thread(void *arg) {
     char *text = Innertube_get(r->url, err, sizeof(err));
     Cue *c = NULL; int n = text ? parse_json3(text, &c) : 0;
     free(text);
-    if (!n) {
+    if (!n && (strstr(err, "but not one of 40") || strstr(err, "429") || Yt_throttled())) {
+        /* YouTube said "too many requests": yt-dlp would get the same answer after seconds of Python start-up */
+        Log_msg("subs: YouTube refused the subtitles (%s), not asking yt-dlp", err[0] ? err : "busy");
+    } else if (!n) {
         /* YouTube may only hand captions to a browser-like TLS client: ask yt-dlp */
         free_cues(c, 0); c = NULL;
         Log_msg("subs: direct fetch gave nothing (%s), trying yt-dlp", err[0] ? err : "empty");

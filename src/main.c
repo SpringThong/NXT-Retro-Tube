@@ -115,8 +115,8 @@ typedef struct {
     char err[160];
 } Feed;
 
-enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_NEWBADGE, SET_AUTODL, SET_HOME,
-       SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE,
+enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_BALANCE, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_YTDLP_AUTO, SET_HWDEC, SET_NEWBADGE, SET_AUTODL, SET_HOME,
+       SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE, SET_YTDLP, SET_YTDLP_BACK,
        SET_CACHE, SET_HISTORY, SET_SEARCHES, SET_VERSION, SET_ABOUT, SET_ICON, SET_COUNT };
 #ifdef NXT_TUBE_ROM_NXREDUX
 #define SET_ROWS SET_COUNT          /* Tools-menu icon: NX Redux launcher only */
@@ -130,19 +130,25 @@ static const char *GROUP_LABEL[G_N] = {"Tài khoản & kênh", "Phát video", "�
 static const char *GROUP_ICON[G_N] = {"users", "play", "headphones", "captions", "sliders-horizontal", "download", "gauge", "house", "thumbs-up", "list-video"};
 static const int GROUP_ROWS[G_N][8] = {
     {SET_ACCOUNT, SET_ACCHIST, SET_LOUNGE, SET_IMPORT, SET_NEWBADGE, SET_AUTODL, -1},
-    {SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_FPS60, SET_SPONSOR, SET_SLEEP_ACT, -1},
-    {SET_AUDIO, SET_BOTTOM, SET_EQ, SET_BOOST, SET_VOICE, SET_AVSYNC, -1},
+    {SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_FPS60, SET_HWDEC, SET_SPONSOR, SET_SLEEP_ACT, -1},
+    {SET_AUDIO, SET_BOTTOM, SET_EQ, SET_BOOST, SET_BALANCE, SET_VOICE, SET_AVSYNC, -1},
     {SET_SUBS, SET_SUBLANG, SET_SUBSIZE, -1},
     {SET_LANG, SET_THEME, SET_CUSTOM, SET_HOME, SET_TELEX, -1},
     {SET_EXPORT, SET_CACHE, SET_HISTORY, SET_SEARCHES, -1},
     {SET_SAVER, SET_KEYS, SET_ICON, -1},
     {SET_KIDS, -1},
-    {SET_UPDATE, SET_OTA_AUTO, SET_VERSION, SET_ABOUT, -1},
+    {SET_UPDATE, SET_OTA_AUTO, SET_YTDLP, SET_YTDLP_AUTO, SET_YTDLP_BACK, SET_VERSION, SET_ABOUT, -1},
     {-1},   /* G_HELP: a page of its own */
 };
+/* the hardware video decoder exists only on the A133 TrimUI firmwares (Brick / Brick Pro) */
+#if defined(NXT_TUBE_HWDEC) && (defined(NXT_TUBE_ROM_NXREDUX) || defined(NXT_TUBE_ROM_NEXTUI) || (defined(NXT_TUBE_ROM_STOCK) && !defined(NXT_TUBE_DEV_TG5050)))
+#define HWDEC_ROW 1
+#else
+#define HWDEC_ROW 0
+#endif
 static int group_rows(int g, int *ids) {
     int n = 0;
-    for (int i = 0; i < 8 && GROUP_ROWS[g][i] >= 0; i++) { if (GROUP_ROWS[g][i] >= SET_ROWS) continue; ids[n++] = GROUP_ROWS[g][i]; }
+    for (int i = 0; i < 8 && GROUP_ROWS[g][i] >= 0; i++) { if (GROUP_ROWS[g][i] >= SET_ROWS || (GROUP_ROWS[g][i] == SET_HWDEC && !HWDEC_ROW)) continue; ids[n++] = GROUP_ROWS[g][i]; }
     return n;
 }
 static bool row_cyclic(int id) { return id <= SET_HOME; }
@@ -180,6 +186,9 @@ static struct {
     /* playback */
     VideoItem cur; bool hasCur;
     StreamInfo stream; bool streamReady; int resolveJob; char watchErr[160];
+    bool extrasPending; Uint32 extrasSince;
+    bool hwCrashToast;
+    bool force720;                             /* this video moved from 1080p60 to 720p60 because the device could not keep up */    /* like state / SponsorBlock / subtitles: after the video opened */
     VideoList queue; int qpos;
     bool panelDirect;   /* the open panel came from a button beside the player, not from the SELECT menu */
     int btnSel;   /* watch page, focus 2: 0 follow, 1 later, 2 download, 3 quality, 4 speed */
@@ -301,6 +310,7 @@ static int pick_video(void) {
 #endif
     /* CPU drawing (Smart Pro S stock): at most 720p, 30 fps when there is a choice */
     if (sps_scan) { if (want > 720) want = 720; allow60 = !strcmp(q, "720p60"); }
+    if (A.force720 && want > 720) { want = 720; allow60 = true; }      /* 1080p 50/60 kept overloading: 720p60 for this video (2.8.3) */
     if (saver_active()) { if (want > 480) want = 480; allow60 = false; }   /* low battery: cool and long-lasting */
     int best = -1, best_key = -1;
     for (int i = 0; i < s->nvideo; i++) {
@@ -407,7 +417,7 @@ static void start_player(double start, bool keep_position) {
     src.start = start;
     src.duration_hint = A.cur.duration;
     A.endedHandled = false;
-    if (keep_position) Player_switchVideo(&src); else { Player_open(&src); subs_restart(); }
+    if (keep_position) Player_switchVideo(&src); else { Player_open(&src); if (!A.extrasPending) subs_restart(); }
     Player_setSpeed(SPEEDS[A.speedIx]);
 }
 /* where to start: your own spot on this handheld, else where your Google account stopped (phone, web, TV) */
@@ -426,16 +436,17 @@ static double resume_at(const VideoItem *v) {
 static void open_video(const VideoItem *v, const VideoList *from, int index) {
     if (!Kids_allowed(v)) { toast("Chế độ trẻ em: video này không được xem"); return; }
     if (K.enabled && Kids_lockReason()) { A.kidsLock = Kids_lockReason(); return; }
-    A.seekPending = false; zoom_reset();
+    A.seekPending = false; zoom_reset(); A.force720 = false;
     save_history();
     Player_close(); Subs_close(); A.subOverride = 0;
     StreamInfo_free(&A.stream); A.streamReady = false;
     if (A.resolveJob) { Yt_forget(A.resolveJob); A.resolveJob = 0; }
     A.cur = *v; A.hasCur = true; A.watchErr[0] = 0;
     A.abA = A.abB = -1; A.sponsorDone = 0; A.keyLock = false;
-    if (Account_signedIn() && !K.enabled && !v->live) Account_likeStateFetch(v->id);
+    /* like state, SponsorBlock and subtitles wait until the picture is up (2.8.2): their HTTPS
+     * handshakes (and a yt-dlp start for subtitles) no longer slow the video being opened */
+    A.extrasPending = !v->live; A.extrasSince = SDL_GetTicks();
     Preview_set(NULL, NULL);
-    if (S.sponsor && !v->live) Sponsor_fetch(v->id);
     if (from && from != &A.queue) {
         VideoList_copy(&A.queue, from);
         if (A.moreJob) { Yt_forget(A.moreJob); A.moreJob = 0; }
@@ -1176,11 +1187,11 @@ static void newvideo_tick(Uint32 now) {
             }
         }
         VideoList_clear(&l); Yt_forget(A.ncJob); A.ncJob = 0;
-        A.ncIdx++; A.ncRound++; A.ncNext = now + 1500;   /* gently, one channel at a time */
+        A.ncIdx++; A.ncRound++; A.ncNext = now + 4000;   /* gently, one channel at a time */
         return;
     }
     static bool started;
-    if (!started) { started = true; A.ncNext = now + 60000; return; }   /* first round a minute after start */
+    if (!started) { started = true; A.ncNext = now + 180000; return; }   /* first round 3 minutes after start, when the app has settled */
     if ((Sint32)(now - A.ncNext) < 0) return;
     const VideoList *ch = Store_channels();
     /* a long list (an account's subscriptions) is checked 40 channels a round, carrying on next round:
@@ -1194,7 +1205,9 @@ static void newvideo_tick(Uint32 now) {
     }
     SysStatus ss; Sys_status(&ss);
     PlayerStatus ps; Player_status(&ps);
-    if (ss.wifi <= 0 || A.hidden || (ps.state == PS_PLAYING && !ps.audio_only && ps.height >= 720)) { A.ncNext = now + 20000; return; }   /* not while HD video decodes */
+    /* not while a video plays or opens, nor while YouTube asks to slow down: this is the least urgent work */
+    bool busy = A.resolveJob || ps.state == PS_LOADING || ps.state == PS_BUFFERING || (ps.state == PS_PLAYING && !ps.audio_only);
+    if (ss.wifi <= 0 || A.hidden || busy || Yt_throttled()) { A.ncNext = now + 30000; return; }
     const char *cid = ch->items[A.ncIdx].channel_id;
     if (!cid[0]) { A.ncIdx++; return; }
     A.ncJob = Yt_channelPage(cid, 0, 6);
@@ -1326,7 +1339,7 @@ static void run_opt(int id) {
             } else { A.abA = A.abB = -1; toast("Đã tắt lặp đoạn A–B"); }
             break;
         case OPT_CHAPTERS: open_panel(PANEL_CHAPTERS); return;
-        case OPT_BOOST: S.boost = (S.boost + 1) % 4; Player_setBoost(S.boost, S.voice); Settings_save(); toast("Tăng âm lượng: %d%%", 100 + 50 * S.boost); break;
+        case OPT_BOOST: S.boost = (S.boost + 1) % 7; Player_setBoost(S.boost, S.voice); Settings_save(); toast("Tăng âm lượng: %d%%", 100 + 50 * S.boost); break;
         case OPT_LOCK: A.keyLock = true; A.lockTaps = 0; A.panel = PANEL_NONE; toast("Đã khóa phím · bấm SELECT 3 lần để mở"); return;
         case OPT_MUSIC: {
             bool on = strcmp(QUALITY_ID[A.quality], "audio");
@@ -1407,12 +1420,12 @@ static void panel_key(Key k) {
     if (k == K_UP) { do A.panelSel = (A.panelSel + count - 1) % count; while (A.panel == PANEL_QUALITY && !quality_available(A.panelSel)); }
     else if (k == K_DOWN) { do A.panelSel = (A.panelSel + 1) % count; while (A.panel == PANEL_QUALITY && !quality_available(A.panelSel)); }
     else if ((k == K_LEFT || k == K_RIGHT) && A.panel == PANEL_OPTIONS && opt_id(A.panelSel) == OPT_BOOST) {
-        S.boost = (S.boost + 4 + (k == K_LEFT ? -1 : 1)) % 4; Player_setBoost(S.boost, S.voice); Settings_save();
+        S.boost = (S.boost + 7 + (k == K_LEFT ? -1 : 1)) % 7; Player_setBoost(S.boost, S.voice); Settings_save();
     }
     else if ((k == K_LEFT || k == K_RIGHT) && A.panel == PANEL_OPTIONS && opt_id(A.panelSel) == OPT_REPEAT) A.repeat = (A.repeat + 4 + (k == K_LEFT ? -1 : 1)) % 4;
     else if (k == K_A) {
         if (A.panel == PANEL_QUALITY) {
-            if (A.panelSel != A.quality) { A.quality = A.panelSel; Store_setQuality(QUALITY_ID[A.quality]); Store_save(); if (A.streamReady) start_player(0, true); }
+            if (A.panelSel != A.quality || A.force720) { A.force720 = false; A.quality = A.panelSel; Store_setQuality(QUALITY_ID[A.quality]); Store_save(); if (A.streamReady) start_player(0, true); }
             A.panel = PANEL_NONE;
         } else if (A.panel == PANEL_SPEED) { A.speedIx = A.panelSel; Player_setSpeed(SPEEDS[A.speedIx]); A.panel = PANEL_NONE; }
         else run_option(A.panelSel);
@@ -1500,7 +1513,9 @@ static void setting_change(int row, int dir) {
         }
         case SET_SUBSIZE: S.sub_size = (S.sub_size + 3 + dir) % 3; break;
         case SET_OTA_AUTO: S.ota_auto = !S.ota_auto; break;
+        case SET_YTDLP_AUTO: S.ytdlp_auto = !S.ytdlp_auto; break;
         case SET_FPS60: S.fps60 = !S.fps60; Player_setFull60(S.fps60); break;
+        case SET_HWDEC: S.hwdec = !S.hwdec; Player_setHwDecode(S.hwdec); if (A.hasCur && A.streamReady) start_player(0, true); break;
         case SET_SLEEP_ACT: S.sleep_pause = !S.sleep_pause; break;
         case SET_TELEX: S.telex = !S.telex; A.telexOff = !S.telex; break;
         case SET_AVSYNC: S.av_offset_ms += dir * 20; if (S.av_offset_ms > 400) S.av_offset_ms = 400; if (S.av_offset_ms < -400) S.av_offset_ms = -400; Player_setAvOffset(S.av_offset_ms); break;
@@ -1518,8 +1533,9 @@ static void setting_change(int row, int dir) {
         case SET_THEME: S.theme = (S.theme + THEMES + dir) % THEMES; D_setTheme(S.theme); break;
         case SET_SAVER: S.saver = !S.saver; break;
         case SET_SPONSOR: S.sponsor = (S.sponsor + 3 + dir) % 3; break;
-        case SET_BOOST: S.boost = (S.boost + 4 + dir) % 4; Player_setBoost(S.boost, S.voice); break;
+        case SET_BOOST: S.boost = (S.boost + 7 + dir) % 7; Player_setBoost(S.boost, S.voice); break;
         case SET_VOICE: S.voice = !S.voice; Player_setBoost(S.boost, S.voice); break;
+        case SET_BALANCE: S.balance += dir * 5; if (S.balance > 100) S.balance = 100; if (S.balance < -100) S.balance = -100; Player_setBalance(S.balance); break;
         case SET_NEWBADGE: S.newbadge = !S.newbadge; break;
         case SET_EQ: S.eq = (S.eq + 6 + dir) % 6; Player_setEq(S.eq); break;
         case SET_ACCHIST: S.acc_history = !S.acc_history; break;
@@ -1586,6 +1602,20 @@ static void setting_action(int row) {
                 else { A.confirmRow = SET_UPDATE; A.confirmUntil = now + 4000; toast("Bấm A lần nữa để tải và cài bản %s", Ota_latest()); }
             } else if (st == OTA_READY) { A.restart = true; A.quit = true; }
             else if (st != OTA_CHECKING && st != OTA_DOWNLOADING) Ota_check(true);
+            return;
+        }
+        case SET_YTDLP: {
+            int st = Ytdlp_state();
+            if (st == YTDLP_CHECKING || st == YTDLP_DOWNLOADING || st == YTDLP_TESTING) { toast("%s", Ytdlp_message()); return; }
+            Ytdlp_checkNow(); toast("Đang kiểm tra yt-dlp mới…"); return;
+        }
+        case SET_YTDLP_BACK: {
+            const char *pv = Ytdlp_prevVersion();
+            if (!pv) { toast("Chưa có bản yt-dlp trước để quay về"); return; }
+            if (A.confirmRow == SET_YTDLP_BACK && now < A.confirmUntil) {
+                A.confirmRow = -1;
+                if (Ytdlp_rollback(T("bạn chọn quay về"))) toast("Đang quay về yt-dlp %s…", pv); else toast("yt-dlp đang bận · thử lại sau");
+            } else { A.confirmRow = SET_YTDLP_BACK; A.confirmUntil = now + 4000; toast("Bấm A lần nữa để dùng lại yt-dlp %s", pv); }
             return;
         }
         case SET_KIDS: A.screen = SC_KIDS; A.kidsPage = 0; A.kidsSel = 0; A.kidsScroll = 0; return;
@@ -1663,6 +1693,7 @@ static void settings_key(Key k) {
     else if (k == K_LEFT && id >= 0) setting_change(id, -1);
     else if (k == K_RIGHT && id >= 0) setting_change(id, 1);
     else if (k == K_A && id >= 0) setting_action(id);
+    else if (k == K_Y && id == SET_BALANCE) { S.balance = 0; Player_setBalance(0); Settings_save(); toast("Cân bằng loa: giữa"); }
     else if (k == K_L1 || k == K_R1) {   /* next / previous group without going back */
         int g = A.setGroup;
         do g = (g + (k == K_R1 ? 1 : G_N - 1)) % G_N; while (g == G_KIDS || g == G_HELP);
@@ -2155,6 +2186,18 @@ static void draw_nav(int active, int focus_sel) {
     D_text(F_PIXEL, 20, KN(K_L2), 6, 708, C_DIM, 0, AL_LEFT);
     D_text(F_PIXEL, 20, KN(K_R2), SCREEN_W - 6, 708, C_DIM, 0, AL_RIGHT);
 }
+/* the screen is drawn by the CPU (Smart Pro S): every redraw and every video picture costs much more */
+static bool cpu_ui(void) {
+    static SDL_Renderer *for_r; static bool soft;
+    if (for_r != A.ren) { SDL_RendererInfo ri; for_r = A.ren; soft = A.ren && !SDL_GetRendererInfo(A.ren, &ri) && (ri.flags & SDL_RENDERER_SOFTWARE); }
+    return soft;
+}
+/* the video's size on screen (layout units) -> panel pixels, for the CPU-drawn picture conversion */
+static void video_target(int w, int h) {
+    float sx = 1, sy = 1; SDL_RenderGetScale(A.ren, &sx, &sy);
+    if (sx <= 0) sx = 1; if (sy <= 0) sy = 1;
+    Player_setTargetSize((int)(w * sx + 0.5f), (int)(h * sy + 0.5f));
+}
 /* status for drawing: a seek still being collected shows its target already */
 static void ui_status(PlayerStatus *st) {
     Player_status(st);
@@ -2163,6 +2206,7 @@ static void ui_status(PlayerStatus *st) {
 static void draw_mini(void) {
     D_rect(0, 608, SCREEN_W, 84, C_SURFACE); D_rect(0, 608, SCREEN_W, 2, C_BLACK);
     SDL_Texture *t; int w, h;
+    video_target(128, 72);
     Player_present(A.ren, &t, &w, &h);
     PlayerStatus st; ui_status(&st);
     SDL_Rect v = {12, 614, 128, 72};
@@ -2604,9 +2648,14 @@ static void setting_text(int row, char *label, size_t ln, char *value, size_t vn
         case SET_SPONSOR: { static const char *m[3] = {"Tắt", "Tự bỏ qua", "Chỉ báo"};
             snprintf(label, ln, "%s", T("Bỏ qua quảng cáo trong video")); snprintf(value, vn, "%s", T(m[S.sponsor]));
             snprintf(note, nn, "%s", T("SponsorBlock: đoạn tài trợ, tự quảng cáo, nhắc đăng ký do cộng đồng đánh dấu · đoạn đã đánh dấu hiện màu vàng trên thanh tua")); break; }
-        case SET_BOOST: { static const char *m[4] = {"100%", "150%", "200%", "250%"};
+        case SET_BOOST: { static const char *m[7] = {"100%", "150%", "200%", "250%", "300%", "350%", "400%"};
             snprintf(label, ln, "%s", T("Tăng âm lượng")); snprintf(value, vn, "%s", m[S.boost]);
-            snprintf(note, nn, "%s", T("Cho video thu tiếng nhỏ · có bộ chống vỡ tiếng · đổi nhanh trong Tùy chọn video (SELECT)")); break; }
+            snprintf(note, nn, "%s", T("Cho video thu tiếng nhỏ, tối đa 400% · có bộ giới hạn chống vỡ tiếng · trên 250% nên dùng cho video thật sự nhỏ tiếng · đổi nhanh trong Tùy chọn video (SELECT)")); break; }
+        case SET_BALANCE:
+            snprintf(label, ln, "%s", T("Cân bằng loa trái / phải"));
+            if (!S.balance) snprintf(value, vn, "%s", T("Giữa"));
+            else snprintf(value, vn, T(S.balance < 0 ? "Trái %d%%" : "Phải %d%%"), S.balance < 0 ? -S.balance : S.balance);
+            snprintf(note, nn, "%s", T("Trái / Phải để nghiêng tiếng về bên đó (bên kia nhỏ lại) · dùng khi một loa nghe to hơn loa kia · Y về giữa")); break;
         case SET_VOICE: snprintf(label, ln, "%s", T("Giọng nói rõ")); snprintf(value, vn, "%s", T(onoff[S.voice]));
             snprintf(note, nn, "%s", T("Làm nổi giọng người, giảm tiếng ù trầm · hợp podcast, tin tức, loa nhỏ của máy")); break;
         case SET_NEWBADGE: snprintf(label, ln, "%s", T("Báo video mới của kênh")); snprintf(value, vn, "%s", T(onoff[S.newbadge]));
@@ -2633,10 +2682,30 @@ static void setting_text(int row, char *label, size_t ln, char *value, size_t vn
         case SET_CACHE: snprintf(label, ln, "%s", T("Xóa bộ nhớ đệm")); snprintf(value, vn, "%s", "A"); snprintf(note, nn, "%s", T("Ảnh thu nhỏ và danh sách đã lưu")); break;
         case SET_HISTORY: snprintf(label, ln, "%s", T("Xóa lịch sử xem")); snprintf(value, vn, "%s", "A"); snprintf(note, nn, "%s", T("Bấm A hai lần để xác nhận")); break;
         case SET_SEARCHES: snprintf(label, ln, "%s", T("Xóa lịch sử tìm kiếm")); snprintf(value, vn, "%s", "A"); snprintf(note, nn, "%s", T("Bấm A hai lần để xác nhận")); break;
+        case SET_HWDEC: snprintf(label, ln, "%s", T("Giải mã phần cứng (thử nghiệm)")); snprintf(value, vn, "%s", T(onoff[S.hwdec]));
+            snprintf(note, nn, "%s", T("Dùng bộ giải mã video riêng của chip (A133) cho H.264: 1080p60 nhẹ máy hơn · lỗi thì tự quay về cách cũ")); break;
         case SET_FPS60: snprintf(label, ln, "%s", T("60 hình/giây thật (thử nghiệm)")); snprintf(value, vn, "%s", T(onoff[S.fps60]));
             snprintf(note, nn, "%s", T("Video 60 hình hiện đủ 60 hình: mượt hơn nhưng máy nóng và tốn pin hơn. Máy theo không kịp thì tự lùi về ~30 hình. Tắt: mát máy (mặc định).")); break;
         case SET_SLEEP_ACT: snprintf(label, ln, "%s", T("Khi hết giờ hẹn")); snprintf(value, vn, "%s", S.sleep_pause ? T("Dừng phát") : T("Thoát app"));
             snprintf(note, nn, "%s", T("Hẹn giờ tắt đặt trong Bảng nhanh hoặc Tùy chọn video (SELECT). 30 giây cuối tiếng nhỏ dần.")); break;
+        case SET_YTDLP_AUTO: snprintf(label, ln, "%s", T("Tự cập nhật yt-dlp")); snprintf(value, vn, "%s", T(onoff[S.ytdlp_auto]));
+            snprintf(note, nn, "%s", T("Mỗi ngày một lần lấy bản yt-dlp mới nhất, chạy thử rồi mới dùng · lỗi thì tự quay về bản trước")); break;
+        case SET_YTDLP: {
+            int st = Ytdlp_state();
+            snprintf(label, ln, "%s", "yt-dlp");
+            if (st == YTDLP_DOWNLOADING) snprintf(value, vn, "%d%%", Ytdlp_progress());
+            else if (st == YTDLP_CHECKING || st == YTDLP_TESTING) snprintf(value, vn, "%s", "…");
+            else snprintf(value, vn, "%s", Ytdlp_version());
+            snprintf(note, nn, "%s", st == YTDLP_IDLE ? T("Phần đọc video YouTube · bấm A để kiểm tra bản mới ngay") : Ytdlp_message());
+            break;
+        }
+        case SET_YTDLP_BACK: {
+            const char *pv = Ytdlp_prevVersion();
+            snprintf(label, ln, "%s", T("Quay về yt-dlp trước"));
+            snprintf(value, vn, "%s", pv ? pv : "—");
+            snprintf(note, nn, "%s", pv ? T("Bấm A hai lần nếu bản đang dùng làm nhiều video không mở được") : T("Chưa có bản trước (có sau lần tự cập nhật đầu tiên)"));
+            break;
+        }
         case SET_OTA_AUTO: snprintf(label, ln, "%s", T("Tự kiểm tra cập nhật")); snprintf(value, vn, "%s", T(onoff[S.ota_auto])); snprintf(note, nn, "%s", T("Mỗi ngày một lần khi có Wi-Fi · chỉ báo, không tự cài")); break;
         case SET_UPDATE: {
             int st = Ota_state();
@@ -3204,6 +3273,7 @@ static void draw_watch(void) {
     PlayerStatus st; ui_status(&st);
     SDL_Rect a = {24, 24, 640, 360};
     SDL_Texture *t; int w, h;
+    video_target(a.w, a.h);
     Player_present(A.ren, &t, &w, &h);
     if (st.audio_only && st.state != PS_IDLE && st.state != PS_ERROR && !A.watchErr[0]) draw_music(a, &st, false);
     else if (st.audio_only || !t || st.state == PS_IDLE) {
@@ -3313,6 +3383,7 @@ static void draw_full(void) {
     int fvh = SCREEN_W * 9 / 16; if (fvh > SCREEN_H) fvh = SCREEN_H;
     SDL_Rect a = {0, (SCREEN_H - fvh) / 2, SCREEN_W, fvh};
     SDL_Texture *t; int w, h;
+    if (ZOOM_STEP[A.zoomIx] > 1.01f) Player_setTargetSize(0, 0); else video_target(SCREEN_W, SCREEN_H);   /* zoomed: full detail */
     Player_present(A.ren, &t, &w, &h);
     if (st.audio_only && st.state != PS_IDLE && st.state != PS_ERROR && !A.watchErr[0]) draw_music((SDL_Rect){0, 0, SCREEN_W, SCREEN_H}, &st, true);
     else if (st.audio_only || !t) {
@@ -4017,6 +4088,7 @@ static void login_poll(void) {
     A.loginState = st;
 }
 static void update(void) {
+    if (A.hwCrashToast) { A.hwCrashToast = false; toast("Giải mã phần cứng làm app dừng lần trước · đã tắt (Cài đặt › Phát video)"); }
     poll_jobs();
     login_poll();
     stream_retry();
@@ -4030,6 +4102,8 @@ static void update(void) {
     if (A.seekPending && (Sint32)(now - A.seekAt) >= 0) { A.seekPending = false; Player_seek(A.seekTarget); }
     volume_tick(now);
     Ota_tick(now);
+    {   PlayerStatus ys; Player_status(&ys);
+        Ytdlp_tick(now, A.resolveJob || ys.state == PS_LOADING || ys.state == PS_BUFFERING || (ys.state == PS_PLAYING && !ys.audio_only)); }
     if (Ota_state() != A.otaToldState) {
         int st = Ota_state(); A.otaToldState = st;
         if (st == OTA_AVAILABLE && A.screen != SC_SETTINGS) toast("Có bản cập nhật %s · Cài đặt › Cập nhật", Ota_latest());
@@ -4146,29 +4220,65 @@ static void update(void) {
         Feed *f = &A.feed[A.tab];
         if (f->list.count && A.sel / GCOLS >= (f->list.count - 1) / GCOLS - 1 && !feed_busy(f) && !f->exhausted && !f->err[0]) request_page(A.tab, true);
     }
-    /* Prefetch: the item under the cursor (after a short rest) and the next few,
-     * so pressing A starts at once. Paused while a video decodes. */
+    if (Player_takeOverload() && A.hasCur && A.streamReady && !A.localPlayback && !A.force720) {
+        A.force720 = true;
+        int vi = pick_video();
+        if (vi >= 0 && A.stream.video[vi].height <= 720) {
+            Log_msg("1080p at 50/60 fps is too heavy for this device: %dp%d for this video", A.stream.video[vi].height, (int)A.stream.video[vi].fps);
+            toast("1080p 60 hình quá nặng cho máy · chuyển %dp%s cho mượt (chọn lại trong Chất lượng)", A.stream.video[vi].height, A.stream.video[vi].fps > 30 ? "60" : "");
+            start_player(0, true);
+        }
+    }
+    if (A.extrasPending && A.hasCur) {
+        bool up = st.state == PS_PLAYING || st.state == PS_PAUSED || st.state == PS_ENDED || st.state == PS_ERROR;
+        if (up || now - A.extrasSince > 10000) {
+            A.extrasPending = false;
+            if (Account_signedIn() && !K.enabled) Account_likeStateFetch(A.cur.id);
+            if (S.sponsor) Sponsor_fetch(A.cur.id);
+            subs_restart();
+        }
+    }
+    /* Prefetch (2.8.1): get the links of
+     *   - the video under the cursor once it rests 0.4 s, wherever it is, also while a video plays
+     *     (one small request: scrolling past 100 videos asks for none of them),
+     *   - in a list: the two after it; while watching: only the next one (where autoplay goes),
+     *     once the current video has played 20 s.
+     * Never while a video is being opened, and nothing while YouTube asks us to slow down (429).
+     * While a video decodes a prefetch that would need yt-dlp is left for when it is opened. */
     bool decoding = st.state == PS_PLAYING && !st.audio_only;
-    if (A.hidden || decoding || !S.prefetch || saver_active()) return;
-    const VideoList *list = NULL; int at = -1;
+    Yt_setQuiet(decoding || A.resolveJob || (A.hasCur && (st.state == PS_LOADING || st.state == PS_BUFFERING)));
+    if (A.hidden || !S.prefetch || saver_active() || Yt_throttled()) return;
+    if (A.resolveJob || (A.hasCur && (st.state == PS_LOADING || st.state == PS_BUFFERING))) return;   /* the video being opened goes first */
+    const VideoList *list = NULL; int at = -1; bool watching = false;
     if (A.screen == SC_HOME && A.focus == 0) { list = &A.feed[A.tab].list; at = A.sel; }
     else if (A.screen == SC_SEARCH && A.results) { list = &A.found; at = A.resultSel; }
     else if (A.screen == SC_LIBRARY && A.libTab != 2) { list = library_list(); at = A.libSel; }
-    else if ((A.screen == SC_WATCH || A.screen == SC_FULL) && A.hasCur) { list = &A.queue; at = A.watchFocus == 1 ? A.qpos + 1 + A.nextSel : A.qpos + 1; }
-    if (!list || at < 0 || at >= list->count) return;
-    const VideoItem *hover = &list->items[at];
-    if (strcmp(hover->id, A.hoverId)) {
-        if (A.hoverJob && A.hoverJob != A.resolveJob && Yt_state(A.hoverJob) == JOB_NONE) Yt_forget(A.hoverJob);
-        A.hoverJob = 0;
-        snprintf(A.hoverId, sizeof(A.hoverId), "%s", hover->id); A.hoverSince = now; A.prefetched = false;
-    } else if (!A.prefetched && now - A.hoverSince > 250) {
-        A.prefetched = true;
-        if (wants_prefetch(hover)) A.hoverJob = Yt_resolve(hover->id, false);
+    else if ((A.screen == SC_WATCH || A.screen == SC_FULL) && A.hasCur) { list = &A.queue; watching = true; at = A.screen == SC_WATCH && A.watchFocus == 1 ? A.qpos + 1 + A.nextSel : -1; }
+    if (!list) return;
+    if (at >= 0 && at < list->count) {
+        const VideoItem *hover = &list->items[at];
+        if (strcmp(hover->id, A.hoverId)) {
+            if (A.hoverJob && A.hoverJob != A.resolveJob && Yt_state(A.hoverJob) == JOB_NONE) Yt_forget(A.hoverJob);
+            A.hoverJob = 0;
+            snprintf(A.hoverId, sizeof(A.hoverId), "%s", hover->id); A.hoverSince = now; A.prefetched = false;
+        } else if (!A.prefetched && now - A.hoverSince > (decoding && cpu_ui() ? 800u : 400u)) {
+            A.prefetched = true;
+            if (wants_prefetch(hover)) A.hoverJob = Yt_resolve(hover->id, false);
+        }
     }
+    if (A.hoverJob) { JobState js = Yt_state(A.hoverJob); if (js == JOB_NONE || js == JOB_RUNNING) return; }   /* the chosen one first */
     if (A.warmJob) { JobState js = Yt_state(A.warmJob); if (js == JOB_NONE || js == JOB_RUNNING) return; A.warmJob = 0; }
     if (now < A.warmAfter) return;
-    A.warmAfter = now + 800;
-    for (int i = at; i < list->count && i < at + 6; i++)
+    A.warmAfter = now + 1500;
+    if (watching) {
+        /* the video autoplay goes to, once this one has settled */
+        if (A.qpos + 1 >= list->count || st.position < 20 || (st.state != PS_PLAYING && st.state != PS_PAUSED)) return;
+        if (wants_prefetch(&list->items[A.qpos + 1])) A.warmJob = Yt_resolve(list->items[A.qpos + 1].id, false);
+        return;
+    }
+    if (at < 0 || now - A.hoverSince < 400) return;   /* only where the cursor rests */
+    if (decoding && cpu_ui()) return;                   /* CPU-drawn and a video plays: only the one under the cursor */
+    for (int i = at + 1; i < list->count && i <= at + 2; i++)
         if (wants_prefetch(&list->items[i])) { A.warmJob = Yt_resolve(list->items[i].id, false); break; }
 }
 static void draw(void) {
@@ -4340,14 +4450,17 @@ int main(int argc, char **argv) {
     unsetenv("LD_PRELOAD");        /* muOS preloads its SDL overlay hooks: keep them out of the helpers */
 #endif
     Player_init(S.audio_out);
+    if (S.hwdec && Player_hwCrashed()) { S.hwdec = false; Settings_save(); Log_msg("hardware decoder: the last start stopped inside it, turned off"); A.hwCrashToast = true; }
+    Player_setHwDecode(S.hwdec && HWDEC_ROW);
     Player_setFull60(S.fps60);
-    Player_setBoost(S.boost, S.voice);
+    Player_setBoost(S.boost, S.voice); Player_setBalance(S.balance);
     Player_setEq(S.eq);
     if (S.lounge) Lounge_enable(true, "NXT Retro Tube");
     Sys_applyGain();
     A.lastVol = Sys_volume();
     Player_setAvOffset(S.av_offset_ms);
     A.usbCard = AudioRoute_usbCard(); A.nextUsbPoll = SDL_GetTicks() + 3000;
+    Ytdlp_init();      /* before the helpers start: a tested new yt-dlp is swapped in here */
     Yt_init();
     Ota_init();
     Thumbs_init(A.ren);
@@ -4391,6 +4504,7 @@ int main(int argc, char **argv) {
             bool loading = A.resolveJob || pst.state == PS_BUFFERING || pst.state == PS_LOADING;
             bool due;
             if (active) due = true;
+            else if (playing && cpu_ui() && A.screen != SC_WATCH && A.screen != SC_FULL) due = now - last_draw >= 250;   /* CPU-drawn: the small player needs ~4 pictures a second, not a full-screen redraw for every one (2.8.5) */
             else if (playing) due = Player_frameDue() || now - last_draw >= 250;
             else due = now - last_draw >= (Uint32)(loading ? 66 : 100);
             if (!due) { SDL_Delay(playing ? 3 : 8); continue; }

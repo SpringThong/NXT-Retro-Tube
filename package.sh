@@ -11,7 +11,9 @@ set -e
 ROOT=$(cd "$(dirname "$0")" && pwd)
 RUNTIME=${RUNTIME:-$ROOT/runtime}
 VER=$(sed -n 's/#define APP_VERSION "\(.*\)"/\1/p' "$ROOT/src/app.h")
-YTDLP_VERSION=${YTDLP_VERSION:-2026.10.21}
+YTDLP_VERSION=${YTDLP_VERSION:-2026.11.23}
+# SHA-256 of the official yt-dlp_linux_aarch64.zip this runtime came from: the automatic update compares it
+YTDLP_SHA=${YTDLP_SHA:-e80b05e7e7ae5e2b7ff480937b51699c733563bfa5c185a19dfceadc4e6191bf}
 DENO_VERSION=${DENO_VERSION:-2.9.8}
 [ -x "$RUNTIME/deno" ] && [ -x "$RUNTIME/yt-dlp-runtime/yt-dlp" ] || { echo "need $RUNTIME/deno and $RUNTIME/yt-dlp-runtime/yt-dlp"; exit 1; }
 DIST=$ROOT/dist; rm -rf "$DIST"; mkdir -p "$DIST/stage" "$DIST/ota"
@@ -19,9 +21,11 @@ DIST=$ROOT/dist; rm -rf "$DIST"; mkdir -p "$DIST/stage" "$DIST/ota"
 common() {   # $1 = pak dir, $2 = build (rom), $3 = pak template
     mkdir -p "$1/bin/tg5040" "$1/bin/yt-dlp-plugins"
     cp "$ROOT/build/$2/nxt-retro-tube.elf" "$1/bin/tg5040/"
-    case "$2" in muos|knulli|darkos) ;; *) cp "$ROOT/third_party/libstdc++.so.6" "$1/bin/tg5040/" ;; esac
+    case "$2" in muos|knulli|darkos) ;;
+        stock_sps) mkdir -p "$1/bin/tg5040/fallback"; cp "$ROOT/third_party/libstdc++.so.6" "$1/bin/tg5040/fallback/" ;;   # only when the firmware has none (launch.sh)
+        *) cp "$ROOT/third_party/libstdc++.so.6" "$1/bin/tg5040/" ;; esac
     cp "$RUNTIME/deno" "$1/bin/"; cp -a "$RUNTIME/yt-dlp-runtime" "$1/bin/"
-    echo "$YTDLP_VERSION" > "$1/bin/yt-dlp-runtime/.nxt-version"; echo "$DENO_VERSION" > "$1/bin/.deno-version"
+    echo "$YTDLP_VERSION" > "$1/bin/yt-dlp-runtime/.nxt-version"; echo "$YTDLP_SHA" > "$1/bin/yt-dlp-runtime/.nxt-sha"; echo "$DENO_VERSION" > "$1/bin/.deno-version"
     cp -r "$ROOT/py/nxt" "$1/bin/yt-dlp-plugins/"
     cp -r "$ROOT/res" "$1/res"; mv "$1/res/icon.png" "$1/icon.png"
     cp -r "$ROOT/licenses" "$1/licenses"
@@ -59,7 +63,7 @@ P="$DIST/stage/darkos/roms/ports/nxt-retro-tube"; mkdir -p "$P"; common "$P" dar
 cp "$ROOT/pak/darkos/ports/NXT Retro Tube.sh" "$DIST/stage/darkos/roms/ports/"; chmod +x "$DIST/stage/darkos/roms/ports/NXT Retro Tube.sh"
 
 # shared runtimes (OTA)
-T=$DIST/ota/ytdlp; mkdir -p "$T"; cp -a "$RUNTIME/yt-dlp-runtime" "$T/"; echo "$YTDLP_VERSION" > "$T/yt-dlp-runtime/.nxt-version"
+T=$DIST/ota/ytdlp; mkdir -p "$T"; cp -a "$RUNTIME/yt-dlp-runtime" "$T/"; echo "$YTDLP_VERSION" > "$T/yt-dlp-runtime/.nxt-version"; echo "$YTDLP_SHA" > "$T/yt-dlp-runtime/.nxt-sha"
 printf '{"component": "ytdlp", "version": "%s"}\n' "$YTDLP_VERSION" > "$T/component.json"; (cd "$T" && zip -qrX9 "$DIST/ota-ytdlp.zip" .)
 T=$DIST/ota/deno; mkdir -p "$T"; cp "$RUNTIME/deno" "$T/"; echo "$DENO_VERSION" > "$T/.deno-version"
 printf '{"component": "deno", "version": "%s"}\n' "$DENO_VERSION" > "$T/component.json"; (cd "$T" && zip -qrX9 "$DIST/ota-deno.zip" .)

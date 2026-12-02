@@ -10,6 +10,7 @@ import sys
 import time
 
 from yt_dlp.extractor.common import InfoExtractor
+from yt_dlp.utils import ExtractorError
 
 FORMAT_KEYS = ('format_id', 'url', 'protocol', 'vcodec', 'acodec', 'height', 'width', 'fps', 'tbr', 'abr',
                'filesize', 'filesize_approx', 'format_note', 'language', 'http_headers', 'ext')
@@ -40,10 +41,14 @@ class NxtTubeServerIE(InfoExtractor):
         finally:
             ydl.params.update(saved)
 
-    def _resolve(self, ydl, vid, clients, visitor=None):
+    def _resolve(self, ydl, vid, clients, visitor=None, budget=0):
         url = 'https://www.youtube.com/watch?v=' + vid
         last = None
-        for client in clients:
+        start = time.time()
+        for n, client in enumerate(clients):
+            if budget and n and time.time() - start > budget:
+                sys.stderr.write('budget of %ds spent, %d clients left\n' % (budget, len(clients) - n))
+                break
             # visionos: no JS player, no PO token. Without a visitor id YouTube asks to sign in,
             # so either pass the app's visitor id or let yt-dlp read it from the watch page.
             if client == 'visionos' and visitor:
@@ -76,8 +81,8 @@ class NxtTubeServerIE(InfoExtractor):
                 out['nxt_captions'] = self._captions(info)
                 out['nxt_client'] = client
                 return out
-            last = Exception(info.get('_nxt_error') or 'No playable formats')
-        raise last or Exception('No playable formats')
+            last = ExtractorError(info.get('_nxt_error') or 'No playable formats', expected=True)
+        raise last or ExtractorError('No playable formats', expected=True)
 
     @staticmethod
     def _captions(info):
@@ -145,7 +150,7 @@ class NxtTubeServerIE(InfoExtractor):
                 req = json.loads(line)
                 op = req.get('op')
                 if op == 'resolve':
-                    data = self._resolve(ydl, req['id'], req.get('clients') or ['visionos', 'tv_samsung', 'web_embedded', 'tv', 'default', 'visionos-page', 'web_safari'], req.get('visitor_data'))
+                    data = self._resolve(ydl, req['id'], req.get('clients') or ['visionos', 'default', 'tv_samsung', 'web_embedded', 'tv', 'visionos-page'], req.get('visitor_data'), int(req.get('budget') or 0))
                 elif op == 'search':
                     n, start = int(req.get('n') or 24), int(req.get('start') or 0)
                     data = self._list(ydl, '%s%d:%s' % ('ytsearchdate' if req.get('newest') else 'ytsearch', start + n, req['q']), n, start)
@@ -169,6 +174,12 @@ class NxtTubeServerIE(InfoExtractor):
                 if isinstance(e, (KeyboardInterrupt, SystemExit)):
                     os._exit(0)
                 msg = str(e) or e.__class__.__name__
+                try:
+                    from yt_dlp.utils import YoutubeDLError
+                    if not isinstance(e, YoutubeDLError):   # a Python error, not YouTube saying no: the app counts these
+                        msg = 'NXT-BUG %s: %s' % (e.__class__.__name__, msg)
+                except Exception:
+                    pass
                 sys.stderr.write('ERROR: %s\n' % msg)
                 sys.stderr.flush()
                 _reply({'ok': False, 'error': msg[:400]})
