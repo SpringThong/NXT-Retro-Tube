@@ -22,7 +22,7 @@ common() {   # $1 = pak dir, $2 = build (rom), $3 = pak template
     mkdir -p "$1/bin/tg5040" "$1/bin/yt-dlp-plugins"
     cp "$ROOT/build/$2/nxt-retro-tube.elf" "$1/bin/tg5040/"
     case "$2" in muos|knulli|darkos) ;;
-        stock_sps) mkdir -p "$1/bin/tg5040/fallback"; cp "$ROOT/third_party/libstdc++.so.6" "$1/bin/tg5040/fallback/" ;;   # only when the firmware has none (launch.sh)
+        stock_sps|nxredux_sps) mkdir -p "$1/bin/tg5040/fallback"; cp "$ROOT/third_party/libstdc++.so.6" "$1/bin/tg5040/fallback/" ;;   # only when the firmware has none (launch.sh)
         *) cp "$ROOT/third_party/libstdc++.so.6" "$1/bin/tg5040/" ;; esac
     cp "$RUNTIME/deno" "$1/bin/"; cp -a "$RUNTIME/yt-dlp-runtime" "$1/bin/"
     echo "$YTDLP_VERSION" > "$1/bin/yt-dlp-runtime/.nxt-version"; echo "$YTDLP_SHA" > "$1/bin/yt-dlp-runtime/.nxt-sha"; echo "$DENO_VERSION" > "$1/bin/.deno-version"
@@ -50,6 +50,8 @@ ota_app() {   # $1 = pak dir, $2 = channel
 
 P="$DIST/stage/nxredux/Tools/NXT Retro Tube.pak"; mkdir -p "$P"; common "$P" nxredux nxredux; cp -r "$ROOT/pak/nxredux/integration" "$P/"; rm -rf "$P/integration/icon-repair/state"
 cp "$ROOT/pak/nxredux/integration/icon-repair/icons/color/menu_icon_nxt_tube.png" "$P/icon.png"; ota_app "$P" nxredux   # the pak's own icon = the colour set's (what the icon engine installs)
+# NX Redux on the Smart Pro S (2.8.6): same Tools/ place as on the Brick Pro, its own OTA channel, no Tools-icon engine
+P="$DIST/stage/nxredux_sps/Tools/NXT Retro Tube.pak"; mkdir -p "$P"; common "$P" nxredux_sps nxredux_sps; ota_app "$P" nxredux-sps
 P="$DIST/stage/nextui/Tools/tg5040/NXT Retro Tube.pak"; mkdir -p "$P"; common "$P" nextui nextui; cp "$ROOT/third_party/msettings/nextui/libmsettings.so" "$P/bin/tg5040/"; ota_app "$P" nextui
 # Stock: the six NXT colour icons, sized and edged for coloured launcher backgrounds (tools/icons/make_nxt_icons.py)
 stock_icons() { cp -r "$ROOT/pak/stock/nxt-icons" "$1/"; cp "$ROOT/pak/stock/sync-nxt-icons.sh" "$1/"; cp "$ROOT/pak/stock/nxt-icons/menu_icon_nxt_tube.png" "$1/icon.png"; }
@@ -69,10 +71,11 @@ T=$DIST/ota/deno; mkdir -p "$T"; cp "$RUNTIME/deno" "$T/"; echo "$DENO_VERSION" 
 printf '{"component": "deno", "version": "%s"}\n' "$DENO_VERSION" > "$T/component.json"; (cd "$T" && zip -qrX9 "$DIST/ota-deno.zip" .)
 rm -rf "$DIST/ota"
 
-for R in NXRedux:nxredux NextUI:nextui Stock:stock Stock_SmartProS:stock_sps muOS:muos Knulli:knulli dArkOS:darkos; do
+for R in NXRedux:nxredux NXRedux_SmartProS:nxredux_sps NextUI:nextui Stock:stock Stock_SmartProS:stock_sps muOS:muos Knulli:knulli dArkOS:darkos; do
     cp "$ROOT/docs/HUONG_DAN_NXT_Retro_Tube_v${VER}_${R%%:*}.md" "$DIST/stage/${R##*:}/" 2>/dev/null || :
 done
 (cd "$DIST/stage/nxredux" && zip -qry9 "$DIST/NXT_Retro_Tube_v${VER}_NXRedux.zip" Tools HUONG_DAN_NXT_Retro_Tube_v${VER}_NXRedux.md)
+(cd "$DIST/stage/nxredux_sps" && zip -qry9 "$DIST/NXT_Retro_Tube_v${VER}_NXRedux_SmartProS.zip" Tools HUONG_DAN_NXT_Retro_Tube_v${VER}_NXRedux_SmartProS.md)
 (cd "$DIST/stage/nextui" && zip -qry9 "$DIST/NXT_Retro_Tube_v${VER}_NextUI.zip" Tools HUONG_DAN_NXT_Retro_Tube_v${VER}_NextUI.md)
 (cd "$DIST/stage/stock" && zip -qry9 "$DIST/NXT_Retro_Tube_v${VER}_Stock.zip" Apps HUONG_DAN_NXT_Retro_Tube_v${VER}_Stock.md)
 (cd "$DIST/stage/stock_sps" && zip -qry9 "$DIST/NXT_Retro_Tube_v${VER}_Stock_SmartProS.zip" Apps HUONG_DAN_NXT_Retro_Tube_v${VER}_Stock_SmartProS.md)

@@ -26,6 +26,17 @@ void Scanout_setBlank(bool on);
 #if defined(NXT_TUBE_ROM_MUOS) || defined(NXT_TUBE_ROM_KNULLI) || defined(NXT_TUBE_ROM_DARKOS)
 #define NXT_TUBE_PW 1
 #endif
+/* NXT_TUBE_DEV_TG5050 = the Smart Pro S hardware (A523, Mali GPU, 16:9 panel, display opened step by step);
+ * NXT_TUBE_SPS_STOCK = its official firmware on top of that (firmware keymon owns volume / power / Home,
+ * volume through amixer). NX Redux on the Smart Pro S (2.8.6) has the hardware part only: its own
+ * settings library sets volume and brightness, as on the Brick Pro. */
+#if defined(NXT_TUBE_ROM_STOCK) && defined(NXT_TUBE_DEV_TG5050)
+#define NXT_TUBE_SPS_STOCK 1
+#endif
+/* Tools-menu icons of the NXT apps (NXT Icon Repair engine): NX Redux on the Brick / Brick Pro only */
+#if defined(NXT_TUBE_ROM_NXREDUX) && !defined(NXT_TUBE_DEV_TG5050)
+#define NXT_TUBE_TOOLS_ICON 1
+#endif
 #if defined(NXT_TUBE_ROM_MUOS)
 #define ROM_LABEL "muOS"
 #elif defined(NXT_TUBE_ROM_KNULLI)
@@ -38,6 +49,8 @@ void Scanout_setBlank(bool on);
 #define ROM_LABEL "Stock"
 #elif defined(NXT_TUBE_ROM_NEXTUI)
 #define ROM_LABEL "NextUI"
+#elif defined(NXT_TUBE_DEV_TG5050)
+#define ROM_LABEL "NX Redux · Smart Pro S"
 #else
 #define ROM_LABEL "NX Redux"
 #endif

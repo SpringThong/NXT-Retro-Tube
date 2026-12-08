@@ -93,6 +93,8 @@ const char *Ota_channel(void) {
     snprintf(ch, sizeof(ch), "%s", strstr(Ota_device(), "Smart Pro S") ? "stock-sps" : "stock");
 #elif defined(NXT_TUBE_ROM_NEXTUI)
     snprintf(ch, sizeof(ch), "nextui");
+#elif defined(NXT_TUBE_DEV_TG5050)
+    snprintf(ch, sizeof(ch), "nxredux-sps");   /* NX Redux on the Smart Pro S (2.8.6) */
 #else
     snprintf(ch, sizeof(ch), "nxredux");
 #endif

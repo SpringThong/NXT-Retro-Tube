@@ -4,7 +4,7 @@ DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cd "$DIR" || exit 1
 PLATFORM="${PLATFORM:-tg5040}"
 if [ "$PLATFORM" != tg5040 ]; then
-    printf '%s\n' 'NXT Retro Tube: bản này dành cho TrimUI Brick / Brick Pro (tg5040).' > "$DIR/NXT_Tube_Log.txt"
+    printf '%s\n' 'NXT Retro Tube: bản này dành cho TrimUI Brick / Brick Pro (tg5040). Smart Pro S dùng gói NXT_Retro_Tube_..._NXRedux_SmartProS.zip.' > "$DIR/NXT_Tube_Log.txt"
     exit 1
 fi
 export PLATFORM

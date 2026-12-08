@@ -1,7 +1,7 @@
 # NXT Retro Tube 2.8.6
 
 Ứng dụng YouTube cho máy chơi game cầm tay — by **Nguyễn Xuân Thông**.
-Chạy trên 7 bản: **NX Redux · NextUI · Stock (Brick / Brick Pro) · Stock Smart Pro S · muOS · Knulli · dArkOS (R36S)**.
+Chạy trên 8 bản: **NX Redux (Brick Pro) · NX Redux (Smart Pro S) · NextUI · Stock (Brick / Brick Pro) · Stock Smart Pro S · muOS · Knulli · dArkOS (R36S)**.
 
 Bản này làm **Smart Pro S mượt trở lại** (app dùng lại được GPU của máy) và sửa lỗi hình chậm hơn tiếng sau khi ra ngoài duyệt danh sách.
 Gồm toàn bộ bản **2.8.3** (720p60 mượt, 1080p60 thông minh), **2.8.2** (video thiếu nhi, bấm là phát, tự cập nhật yt-dlp, cân bằng loa, âm lượng 400%) và các bản trước.
@@ -11,6 +11,10 @@ Máy đang chạy bản 2.1 trở lên tự nhận bản 2.8.6 qua **OTA** (Cài
 ---
 
 ## Mới ở 2.8.6
+
+**🆕 Bản NX Redux cho Smart Pro S** (gói `NXT_Retro_Tube_v2.8.6_NXRedux_SmartProS.zip`)
+- Máy **Smart Pro S chạy NX Redux** giờ có bản riêng: màn 16:9, mở màn hình bằng GPU Mali (tự thử nhiều cách và nhớ cách chạy được),
+  âm lượng và độ sáng do NX Redux quản lý như trên Brick Pro, nút **MENU** mở Bảng nhanh. Cập nhật qua OTA như các bản khác.
 
 **🚀 Smart Pro S mượt trở lại**
 - Trên firmware Smart Pro S mới, app không mở được **GPU (Mali-G57)** của máy vì vướng một thư viện đi kèm app,
@@ -175,6 +179,7 @@ Cập nhật & giới thiệu. L1/R1 chuyển nhanh giữa các mục.
 | Máy / ROM | File |
 |---|---|
 | TrimUI Brick Pro — NX Redux | `NXT_Retro_Tube_v2.8.6_NXRedux.zip` |
+| TrimUI Smart Pro S — NX Redux | `NXT_Retro_Tube_v2.8.6_NXRedux_SmartProS.zip` |
 | TrimUI Brick / Brick Pro — NextUI | `NXT_Retro_Tube_v2.8.6_NextUI.zip` |
 | TrimUI Brick / Brick Pro — Stock | `NXT_Retro_Tube_v2.8.6_Stock.zip` |
 | TrimUI Smart Pro S — Stock | `NXT_Retro_Tube_v2.8.6_Stock_SmartProS.zip` |
@@ -191,7 +196,7 @@ Giải nén gói đúng máy rồi chép vào thẻ nhớ (chép đè nếu đã
 
 | ROM | Chép vào thẻ nhớ | Mở app ở |
 |---|---|---|
-| NX Redux | `Tools/NXT Retro Tube.pak` → `Tools/` | Tools |
+| NX Redux (Brick Pro / Smart Pro S) | `Tools/NXT Retro Tube.pak` → `Tools/` | Tools |
 | NextUI | `Tools/tg5040/NXT Retro Tube.pak` → `Tools/tg5040/` | Tools |
 | Stock / Stock Smart Pro S | `Apps/NXT_Retro_Tube` → `Apps/` | Apps |
 | muOS | `MUOS/application/NXT Retro Tube` → `MUOS/application/` | Applications |

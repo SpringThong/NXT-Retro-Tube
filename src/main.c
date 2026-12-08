@@ -118,8 +118,8 @@ typedef struct {
 enum { SET_LANG, SET_THEME, SET_QUALITY, SET_AUTOPLAY, SET_PREFETCH, SET_SAVER, SET_SUBS, SET_SUBLANG, SET_SUBSIZE, SET_SPONSOR, SET_BOOST, SET_BALANCE, SET_VOICE, SET_EQ, SET_ACCHIST, SET_TELEX, SET_AVSYNC, SET_AUDIO, SET_BOTTOM, SET_FPS60, SET_SLEEP_ACT, SET_OTA_AUTO, SET_YTDLP_AUTO, SET_HWDEC, SET_NEWBADGE, SET_AUTODL, SET_HOME,
        SET_CUSTOM, SET_ACCOUNT, SET_LOUNGE, SET_IMPORT, SET_EXPORT, SET_KEYS, SET_KIDS, SET_UPDATE, SET_YTDLP, SET_YTDLP_BACK,
        SET_CACHE, SET_HISTORY, SET_SEARCHES, SET_VERSION, SET_ABOUT, SET_ICON, SET_COUNT };
-#ifdef NXT_TUBE_ROM_NXREDUX
-#define SET_ROWS SET_COUNT          /* Tools-menu icon: NX Redux launcher only */
+#ifdef NXT_TUBE_TOOLS_ICON
+#define SET_ROWS SET_COUNT          /* Tools-menu icon: NX Redux launcher (Brick / Brick Pro) only */
 #else
 #define SET_ROWS SET_ICON
 #endif
@@ -632,7 +632,7 @@ static bool sps_open_display(void) {
 static bool create_display(void) {
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "1");
-#if defined(NXT_TUBE_ROM_STOCK) || defined(NXT_TUBE_PW)
+#if defined(NXT_TUBE_ROM_STOCK) || defined(NXT_TUBE_PW) || defined(NXT_TUBE_DEV_TG5050)
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
 #else
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
@@ -1474,7 +1474,7 @@ static int run_icon_script(const char *arg, char *out, size_t n) {
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 static void icon_state(void) {
-#ifndef NXT_TUBE_ROM_NXREDUX
+#ifndef NXT_TUBE_TOOLS_ICON
     A.iconState = 2; return;
 #endif
     char out[64]; run_icon_script("--status", out, sizeof(out));
@@ -4442,8 +4442,8 @@ int main(int argc, char **argv) {
     if (S.bottom_dac) { AudioRoute_setBottom(true); A.bottomSwitched = true; SDL_Delay(400); }
     Sys_init();
     Sys_stockInit();
-#ifdef NXT_TUBE_DEV_TG5050
-    A.volExternal = true;          /* Smart Pro S: the firmware's keymon keeps the volume keys */
+#ifdef NXT_TUBE_SPS_STOCK
+    A.volExternal = true;          /* Smart Pro S (Stock): the firmware's keymon keeps the volume keys */
 #endif
 #ifdef NXT_TUBE_PW
     A.volExternal = true;          /* the OS mixer reacts to the volume keys itself */

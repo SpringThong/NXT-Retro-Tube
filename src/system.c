@@ -33,7 +33,7 @@ void Sys_tick(Uint32 now) { Sys_stockTick(now); if (save_due && (Sint32)(now - s
 
 static void *sym(const char *n) { return ms ? dlsym(ms, n) : NULL; }
 
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
 /* Smart Pro S (stock): the firmware keymon keeps the volume / power / Home keys. The
  * speaker level is the codec's "DAC Volume", read and set with amixer from a worker
  * thread so the UI never waits on it. */
@@ -160,7 +160,7 @@ void Sys_init(void) {
 #ifdef NXT_TUBE_PW
     pw_init(); return;
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     sps_init();
     disp_save(&disp_boot);
     Log_msg("Smart Pro S: firmware keeps volume / power / Home; display level %ld", disp_boot.raw_ok ? disp_boot.raw : -1L);
@@ -210,7 +210,7 @@ int Sys_volume(void) {
 #ifdef NXT_TUBE_PW
     return pw_volume();
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     return sps_volume();
 #endif
     if (ms_getvol) { int v = ms_getvol(); return v < 0 ? 0 : v > 20 ? 20 : v; }
@@ -221,7 +221,7 @@ const char *Sys_output(void) {
 #ifdef NXT_TUBE_PW
     return pw_jack() ? "Tai nghe" : "Loa";
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     return sps_jack() ? "Tai nghe" : "Loa";
 #endif
     if (ms_getjack && ms_getjack()) return "Tai nghe";
@@ -233,7 +233,7 @@ void Sys_applyGain(void) {
     Player_setGain(dac() ? gain_for(S.dac_volume) : 1.0f);   /* the OS mixer sets the speaker / headphone level */
     return;
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     Player_setGain(dac() ? gain_for(S.dac_volume) : 1.0f); return;
 #endif
     if (dac()) Player_setGain(gain_for(S.dac_volume));
@@ -246,7 +246,7 @@ void Sys_setVolume(int level) {
     else pw_setVolume(level);
     if (0) {}
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     else sps_setVolume(level);
     if (0) {}
 #endif
@@ -263,7 +263,7 @@ void Sys_setBacklight(bool on) {
     Log_msg("backlight %s", on ? "on" : "off");
     return;
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     /* Smart Pro S: no /dev/disp; the panel's backlight class (if any) and a black frame */
     {
         DIR *d = opendir("/sys/class/backlight"); struct dirent *e;
@@ -494,7 +494,7 @@ static void release_flag(const char *name) {
     unlink(marker);
 }
 void Sys_stockVisible(bool visible) {
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     (void)visible; return;     /* Smart Pro S: keymon keeps running (volume, power, Home panel) */
 #endif
     if (!stock_active || stock_shown == visible) return;
@@ -873,7 +873,7 @@ void Sys_keepAwake(bool on) { (void)on; }
 #endif
 #else
 void Sys_keepAwake(bool on) { (void)on; }
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
 bool Sys_volumeExternal(void) { return true; }
 #else
 bool Sys_volumeExternal(void) { return false; }

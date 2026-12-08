@@ -1,8 +1,9 @@
 #!/bin/sh
 # Build NXT Retro Tube (aarch64) for TrimUI Brick / Brick Pro / Smart Pro S and RK3326 handhelds.
-#   ROM=nxredux|nextui|stock|stock_sps|muos|knulli|darkos ./build.sh        (default: all seven)
+#   ROM=nxredux|nxredux_sps|nextui|stock|stock_sps|muos|knulli|darkos ./build.sh        (default: all eight)
 # stock_sps = official firmware of the TrimUI Smart Pro S (A523); the same tg5040 toolchain
 # works there (its glibc 2.33 and SDL2 2.32 are newer than the ones we link against).
+# nxredux_sps = NX Redux on the Smart Pro S: NX Redux settings library, Smart Pro S display (2.8.6).
 # Reproducible: the version screen shows the build date; pin it with SOURCE_DATE_EPOCH=<seconds>.
 # Needs the tg5040 toolchain + sysroot (see README_BUILD.md) and FFmpeg built by deps/build-ffmpeg.sh.
 set -e
@@ -18,7 +19,7 @@ TP=$ROOT/third_party
 build_one() {
     ROM=$1; OUT=$ROOT/build/$ROM; mkdir -p "$OUT"
     ROMDEF=$(echo "$ROM" | tr a-z A-Z); DEVDEF=""
-    case "$ROM" in stock_sps) ROMDEF=STOCK; DEVDEF="-DNXT_TUBE_DEV_TG5050";; esac
+    case "$ROM" in stock_sps) ROMDEF=STOCK; DEVDEF="-DNXT_TUBE_DEV_TG5050";; nxredux_sps) ROMDEF=NXREDUX; DEVDEF="-DNXT_TUBE_DEV_TG5050";; esac
     # A133 hardware H.264 decoder (Settings, test): NX Redux only for now
     case "$ROM" in nxredux) DEVDEF="$DEVDEF -DNXT_TUBE_HWDEC";; esac
     # muOS / Knulli: evdev pad reader, PNG icons via stb_image (no SDL2_image), libstdc++ linked in
@@ -40,4 +41,4 @@ build_one() {
     $STRIP "$OUT/nxt-retro-tube.elf"
     ls -l "$OUT/nxt-retro-tube.elf"
 }
-if [ -n "$ROM" ]; then build_one "$ROM"; else for r in nxredux nextui stock stock_sps muos knulli darkos; do build_one $r; done; fi
+if [ -n "$ROM" ]; then build_one "$ROM"; else for r in nxredux nxredux_sps nextui stock stock_sps muos knulli darkos; do build_one $r; done; fi
