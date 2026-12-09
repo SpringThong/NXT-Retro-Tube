@@ -93,6 +93,8 @@ const char *Ota_channel(void) {
     snprintf(ch, sizeof(ch), "%s", strstr(Ota_device(), "Smart Pro S") ? "stock-sps" : "stock");
 #elif defined(NXT_TUBE_ROM_NEXTUI)
     snprintf(ch, sizeof(ch), "nextui");
+#elif defined(NXT_TUBE_DEV_TG5050)
+    snprintf(ch, sizeof(ch), "nxredux-sps");   /* NX Redux on the Smart Pro S (2.8.6) */
 #else
     snprintf(ch, sizeof(ch), "nxredux");
 #endif
@@ -222,7 +224,7 @@ static void *check_thread(void *arg) {
         char have[40]; comp_version(names[i], have, sizeof(have));
         /* the app only moves forward; runtimes follow whatever the release ships */
         k->need = k->url[0] && strlen(k->sha) == 64 && k->size > 0 &&
-                  (i == 0 ? vercmp(k->version, have) > 0 : strcmp(k->version, have) != 0);
+                  (i == 0 || i == 1 ? vercmp(k->version, have) > 0 : strcmp(k->version, have) != 0);   /* yt-dlp: never back to an older one */
         if (k->need) total_bytes += k->size;
         ncomps++;
     }
@@ -255,6 +257,7 @@ static bool mkdirs(const char *path) {
     for (char *p = tmp + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(tmp, 0755); *p = '/'; }
     return !mkdir(tmp, 0755) || errno == EEXIST;
 }
+bool Ota_unzip(const char *zip, const char *dest);
 static bool unzip_to(const char *zip, const char *dest) {
     FILE *f = fopen(zip, "rb"); if (!f) return false;
     bool ok = false;
@@ -399,7 +402,7 @@ static void *install_thread(void *arg) {
         if (!ok) { set_state(OTA_ERROR, T("Tải %s lỗi · thử lại sau"), list[i].name); break; }
         char sd[1400]; snprintf(sd, sizeof(sd), "%s/%s", stage, list[i].name);
         mkdir(sd, 0755);
-        if (!unzip_to(zip, sd)) { ok = false; set_state(OTA_ERROR, T("Giải nén %s lỗi (thẻ nhớ đầy?)"), list[i].name); }
+        if (!Ota_unzip(zip, sd)) { ok = false; set_state(OTA_ERROR, T("Giải nén %s lỗi (thẻ nhớ đầy?)"), list[i].name); }
         unlink(zip);
     }
     /* 2. swap them in; the old files go to .ota/backup for launch.sh's rollback */
@@ -468,3 +471,10 @@ void Ota_tick(Uint32 now) {
     }
     if (next_auto && S.ota_auto && (Sint32)(now - next_auto) >= 0) { next_auto = 0; Ota_check(false); }
 }
+
+/* shared with the automatic yt-dlp update (ytdlp_update.c) */
+static pthread_mutex_t unzip_lock = PTHREAD_MUTEX_INITIALIZER;
+bool Ota_unzip(const char *zip, const char *dest) { pthread_mutex_lock(&unzip_lock); bool ok = unzip_to(zip, dest); pthread_mutex_unlock(&unzip_lock); return ok; }
+int Ota_rmTree(const char *p) { return rm_tree(p); }
+bool Ota_busy(void) { pthread_mutex_lock(&lock); bool b = busy; pthread_mutex_unlock(&lock); return b; }
+int Ota_vercmp(const char *a, const char *b) { return vercmp(a, b); }

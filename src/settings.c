@@ -17,7 +17,7 @@ void Settings_load(void) {
     memset(&S, 0, sizeof(S));
     S.autoplay = true; S.prefetch = true; S.telex = true; S.audio_out = 0; S.av_offset_ms = 0; S.dac_volume = 12;
     S.sponsor = 1; S.newbadge = true; S.saver = true; S.acc_history = true;
-    S.sub_mode = 0; S.sub_size = 1; S.ota_auto = true;   /* subtitles: auto, medium, in the app's language */
+    S.sub_mode = 0; S.sub_size = 1; S.ota_auto = true; S.ytdlp_auto = true;   /* subtitles: auto, medium, in the app's language */
     Settings_defaultKeys();
     char p[1200]; path(p, sizeof(p));
     JSON_Value *root = json_parse_file(p);
@@ -36,6 +36,8 @@ void Settings_load(void) {
         if (json_object_has_value(o, "fps60")) S.fps60 = json_object_get_boolean(o, "fps60") == 1;
         if (json_object_has_value(o, "vfill")) S.vfill = json_object_get_boolean(o, "vfill") == 1;
         if (json_object_has_value(o, "ota_auto")) S.ota_auto = json_object_get_boolean(o, "ota_auto") == 1;
+        if (json_object_has_value(o, "ytdlp_auto")) S.ytdlp_auto = json_object_get_boolean(o, "ytdlp_auto") == 1;
+        if (json_object_has_value(o, "hwdec")) S.hwdec = json_object_get_boolean(o, "hwdec") == 1;
         if (json_object_has_value(o, "sub_mode")) S.sub_mode = (int)json_object_get_number(o, "sub_mode");
         if (json_object_has_value(o, "sub_size")) S.sub_size = (int)json_object_get_number(o, "sub_size");
         if (json_object_has_value(o, "theme")) S.theme = (int)json_object_get_number(o, "theme");
@@ -43,6 +45,7 @@ void Settings_load(void) {
         if (json_object_has_value(o, "status_hide")) S.status_hide = (unsigned)json_object_get_number(o, "status_hide");
         if (json_object_has_value(o, "sponsor")) S.sponsor = (int)json_object_get_number(o, "sponsor");
         if (json_object_has_value(o, "boost")) S.boost = (int)json_object_get_number(o, "boost");
+        if (json_object_has_value(o, "balance")) S.balance = (int)json_object_get_number(o, "balance");
         if (json_object_has_value(o, "voice")) S.voice = json_object_get_boolean(o, "voice") == 1;
         if (json_object_has_value(o, "saver")) S.saver = json_object_get_boolean(o, "saver") == 1;
         if (json_object_has_value(o, "autodl")) S.autodl = json_object_get_boolean(o, "autodl") == 1;
@@ -69,7 +72,8 @@ void Settings_load(void) {
     if (S.av_offset_ms < -400 || S.av_offset_ms > 400) S.av_offset_ms = 0;
     if (S.theme < 0 || S.theme > 5) S.theme = 0;
     if (S.sponsor < 0 || S.sponsor > 2) S.sponsor = 0;
-    if (S.boost < 0 || S.boost > 3) S.boost = 0;
+    if (S.boost < 0 || S.boost > 6) S.boost = 0;
+    if (S.balance < -100 || S.balance > 100) S.balance = 0;
     if (S.eq < 0 || S.eq > 5) S.eq = 0;
 }
 void Settings_save(void) {
@@ -84,6 +88,8 @@ void Settings_save(void) {
     json_object_set_boolean(o, "telex", S.telex);
     json_object_set_boolean(o, "bottom_dac", S.bottom_dac);
     json_object_set_boolean(o, "ota_auto", S.ota_auto);
+    json_object_set_boolean(o, "ytdlp_auto", S.ytdlp_auto);
+    json_object_set_boolean(o, "hwdec", S.hwdec);
     json_object_set_boolean(o, "sleep_pause", S.sleep_pause);
     json_object_set_boolean(o, "fps60", S.fps60);
     json_object_set_boolean(o, "vfill", S.vfill);
@@ -97,6 +103,7 @@ void Settings_save(void) {
     json_object_set_number(o, "status_hide", S.status_hide);
     json_object_set_number(o, "sponsor", S.sponsor);
     json_object_set_number(o, "boost", S.boost);
+    json_object_set_number(o, "balance", S.balance);
     json_object_set_boolean(o, "voice", S.voice);
     json_object_set_boolean(o, "saver", S.saver);
     json_object_set_boolean(o, "autodl", S.autodl);

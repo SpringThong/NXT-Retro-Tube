@@ -33,37 +33,112 @@ void Sys_tick(Uint32 now) { Sys_stockTick(now); if (save_due && (Sint32)(now - s
 
 static void *sym(const char *n) { return ms ? dlsym(ms, n) : NULL; }
 
-#ifdef NXT_TUBE_DEV_TG5050
-/* Smart Pro S (stock): the firmware keymon keeps the volume / power / Home keys. The
- * speaker level is the codec's "DAC Volume", read and set with amixer from a worker
- * thread so the UI never waits on it. */
+#ifdef NXT_TUBE_SPS_STOCK
+/* Smart Pro S (stock): the firmware keymon keeps the volume / power / Home keys, so the app
+ * follows the level the firmware sets. Up to 2.8.6 that was read from the codec's "DAC Volume"
+ * only; on newer firmware that control is gone and the app stayed at its default (shown as 50).
+ * 2.8.7 looks for the level in this order, from a worker thread so the UI never waits on it:
+ *   - the speaker control on any sound card (amixer), found by name once at start;
+ *   - the level the firmware saves in /mnt/UDISK/system.json ("vol", 0..20).
+ * When both are there, the control's percent at the firmware's 20/20 is learned, so the app's
+ * 0..100 matches the firmware's 0..20 and the app never sets the speaker above the firmware's top. */
 #include <pthread.h>
 static pthread_mutex_t sv_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t sv_cond = PTHREAD_COND_INITIALIZER;
 static int sv_level = -1, sv_want = -1; static bool sv_read;
-static int sv_amixer_get(void) {
-    FILE *p = popen("amixer sget 'DAC Volume' 2>/dev/null", "r"); if (!p) return -1;
+static char sv_card[8], sv_ctl[64];          /* "-c 1" or "", control name ("" = none found) */
+static int sv_top = 100;                     /* control percent at the firmware's 20/20 */
+#define SV_JSON "/mnt/UDISK/system.json"
+static int sv_pct(const char *card, const char *ctl) {
+    char cmd[160]; snprintf(cmd, sizeof(cmd), "amixer %s sget '%s' 2>/dev/null", card, ctl);
+    FILE *p = popen(cmd, "r"); if (!p) return -1;
     char line[256]; int v = -1;
-    while (fgets(line, sizeof(line), p)) { char *b = strchr(line, '['); int x; if (b && sscanf(b + 1, "%d%%", &x) == 1) { v = x; break; } }
+    while (fgets(line, sizeof(line), p)) {
+        if (v >= 0 || strstr(line, "Capture")) continue;
+        for (char *b = strchr(line, '['); b; b = strchr(b + 1, '[')) { int x; char c; if (sscanf(b + 1, "%d%c", &x, &c) == 2 && c == '%') { v = x; break; } }
+    }
     pclose(p);
     return v;
 }
+static int sv_json(void) {
+    FILE *f = fopen(SV_JSON, "r"); if (!f) return -1;
+    char buf[4096]; size_t n = fread(buf, 1, sizeof(buf) - 1, f); fclose(f); buf[n] = 0;
+    char *k = strstr(buf, "\"vol\""); if (!k) return -1;
+    k = strchr(k + 5, ':'); if (!k) return -1;
+    int v; if (sscanf(k + 1, " %d", &v) != 1 || v < 0 || v > 20) return -1;
+    return v;
+}
+static bool ci_has(const char *s, const char *w) {
+    for (size_t n = strlen(w); *s; s++) if (!strncasecmp(s, w, n)) return true;
+    return false;
+}
+/* find the speaker control: the known names first, then any playback "volume" control */
+static void sv_detect(void) {
+    static const char *const known[] = {"DAC Volume", "DAC volume", "LINEOUT volume", "Lineout Volume", "Speaker Volume", "Speaker",
+                                        "Headphone Volume", "HPOUT volume", "Headphone", "Master", "Digital volume", "PCM"};
+    char list[900]; list[0] = 0;
+    for (int c = -1; c < 4 && !sv_ctl[0]; c++) {
+        char card[8] = ""; if (c >= 0) snprintf(card, sizeof(card), "-c %d", c);
+        char cmd[64]; snprintf(cmd, sizeof(cmd), "amixer %s scontrols 2>/dev/null", card);
+        FILE *p = popen(cmd, "r"); if (!p) continue;
+        char names[24][64]; int nn = 0; char line[256];
+        while (fgets(line, sizeof(line), p)) {
+            char *a = strchr(line, '\''), *b = a ? strrchr(line, '\'') : NULL;
+            if (!a || b <= a || nn >= 24) continue;
+            snprintf(names[nn], sizeof(names[nn]), "%.*s", (int)(b - a - 1), a + 1); nn++;
+        }
+        pclose(p);
+        if (!nn) continue;
+        if (c >= 0 || !list[0]) {
+            size_t l = strlen(list);
+            snprintf(list + l, sizeof(list) - l, "%s[%s]", l ? " " : "", c >= 0 ? card : "default");
+            for (int i = 0; i < nn; i++) { l = strlen(list); snprintf(list + l, sizeof(list) - l, " '%s'", names[i]); }
+        }
+        for (int k = 0; k < (int)(sizeof(known) / sizeof(known[0])) && !sv_ctl[0]; k++)
+            for (int i = 0; i < nn; i++) if (!strcasecmp(names[i], known[k]) && sv_pct(card, names[i]) >= 0) {
+                snprintf(sv_card, sizeof(sv_card), "%s", card); snprintf(sv_ctl, sizeof(sv_ctl), "%s", names[i]); break; }
+        for (int i = 0; i < nn && !sv_ctl[0]; i++)
+            if (ci_has(names[i], "vol") && !ci_has(names[i], "adc") && !ci_has(names[i], "mic") && !ci_has(names[i], "capture") && sv_pct(card, names[i]) >= 0) {
+                snprintf(sv_card, sizeof(sv_card), "%s", card); snprintf(sv_ctl, sizeof(sv_ctl), "%s", names[i]); }
+    }
+    int j = sv_json();
+    Log_msg("volume (Smart Pro S): mixer %s · controls %s · %s %s", sv_ctl[0] ? sv_ctl : "none found",
+            list[0] ? list : "none (amixer missing or no sound card)", SV_JSON, j >= 0 ? "has vol" : "has no vol");
+    if (sv_ctl[0]) Log_msg("volume (Smart Pro S): using '%s'%s%s, now %d%%", sv_ctl, sv_card[0] ? " on " : "", sv_card, sv_pct(sv_card, sv_ctl));
+    if (j >= 0) Log_msg("volume (Smart Pro S): firmware level %d/20", j);
+}
+/* current level 0..20 from what is there; learns the control's top when the firmware level is known */
+static int sv_measure(void) {
+    int pct = sv_ctl[0] ? sv_pct(sv_card, sv_ctl) : -1, j = sv_json();
+    if (pct >= 0 && j >= 10) {
+        int top = (pct * 20 + j / 2) / j; if (top < 10) top = 10; if (top > 100) top = 100;
+        if (top != sv_top && (top - sv_top > 2 || sv_top - top > 2)) { Log_msg("volume (Smart Pro S): firmware 20/20 = %d%% of '%s'", top, sv_ctl); sv_top = top; }
+    }
+    if (pct >= 0) { int l = (pct * 20 + sv_top / 2) / sv_top; return l > 20 ? 20 : l; }
+    return j;
+}
 static void *sv_worker(void *arg) {
     (void)arg;
+    sv_detect();
+    int last = -2;
     pthread_mutex_lock(&sv_lock);
     for (;;) {
         while (sv_want < 0 && !sv_read) {
-            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 2;
-            if (pthread_cond_timedwait(&sv_cond, &sv_lock, &ts)) break;      /* re-read every 2 s */
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+            if (pthread_cond_timedwait(&sv_cond, &sv_lock, &ts)) break;      /* re-read every second */
         }
         int want = sv_want; sv_want = -1; sv_read = false;
         pthread_mutex_unlock(&sv_lock);
         if (want >= 0) {
-            char cmd[96]; snprintf(cmd, sizeof(cmd), "amixer -q sset 'DAC Volume' %d%% 2>/dev/null", want);
-            if (system(cmd)) {}
+            if (sv_ctl[0]) {
+                char cmd[192]; snprintf(cmd, sizeof(cmd), "amixer -q %s sset '%s' %d%% 2>/dev/null", sv_card, sv_ctl, (want * sv_top + 10) / 20);
+                if (system(cmd)) {}
+            } else Log_msg("volume (Smart Pro S): no mixer control found, the level can only be changed with the volume keys");
             int fd = open("/sys/class/speaker/mute", O_WRONLY | O_CLOEXEC); if (fd >= 0) { (void)!write(fd, want ? "0" : "1", 1); close(fd); }
         }
-        int v = sv_amixer_get();
+        int v = sv_measure();
+        if (v != last) { int j = sv_json(); Log_msg("volume (Smart Pro S): level %d/20 (mixer %d%%, firmware %d/20)", v, sv_ctl[0] ? sv_pct(sv_card, sv_ctl) : -1, j); }
+        last = v;
         pthread_mutex_lock(&sv_lock);
         if (v >= 0 && sv_want < 0) sv_level = v;
     }
@@ -73,8 +148,8 @@ static void sps_init(void) {
     pthread_t t;
     if (!pthread_create(&t, NULL, sv_worker, NULL)) pthread_detach(t);
 }
-static int sps_volume(void) { pthread_mutex_lock(&sv_lock); int v = sv_want >= 0 ? sv_want : sv_level; pthread_mutex_unlock(&sv_lock); return v < 0 ? 10 : (v + 2) / 5; }
-static void sps_setVolume(int level) { pthread_mutex_lock(&sv_lock); sv_want = level * 5; pthread_cond_signal(&sv_cond); pthread_mutex_unlock(&sv_lock); }
+static int sps_volume(void) { pthread_mutex_lock(&sv_lock); int v = sv_want >= 0 ? sv_want : sv_level; pthread_mutex_unlock(&sv_lock); return v < 0 ? 10 : v; }
+static void sps_setVolume(int level) { pthread_mutex_lock(&sv_lock); sv_want = level; pthread_cond_signal(&sv_cond); pthread_mutex_unlock(&sv_lock); }
 static bool sps_jack(void) {
     static Uint32 next; static bool jack;
     Uint32 now = SDL_GetTicks();
@@ -160,7 +235,7 @@ void Sys_init(void) {
 #ifdef NXT_TUBE_PW
     pw_init(); return;
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     sps_init();
     disp_save(&disp_boot);
     Log_msg("Smart Pro S: firmware keeps volume / power / Home; display level %ld", disp_boot.raw_ok ? disp_boot.raw : -1L);
@@ -210,7 +285,7 @@ int Sys_volume(void) {
 #ifdef NXT_TUBE_PW
     return pw_volume();
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     return sps_volume();
 #endif
     if (ms_getvol) { int v = ms_getvol(); return v < 0 ? 0 : v > 20 ? 20 : v; }
@@ -221,7 +296,7 @@ const char *Sys_output(void) {
 #ifdef NXT_TUBE_PW
     return pw_jack() ? "Tai nghe" : "Loa";
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     return sps_jack() ? "Tai nghe" : "Loa";
 #endif
     if (ms_getjack && ms_getjack()) return "Tai nghe";
@@ -233,7 +308,7 @@ void Sys_applyGain(void) {
     Player_setGain(dac() ? gain_for(S.dac_volume) : 1.0f);   /* the OS mixer sets the speaker / headphone level */
     return;
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     Player_setGain(dac() ? gain_for(S.dac_volume) : 1.0f); return;
 #endif
     if (dac()) Player_setGain(gain_for(S.dac_volume));
@@ -246,7 +321,7 @@ void Sys_setVolume(int level) {
     else pw_setVolume(level);
     if (0) {}
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     else sps_setVolume(level);
     if (0) {}
 #endif
@@ -263,7 +338,7 @@ void Sys_setBacklight(bool on) {
     Log_msg("backlight %s", on ? "on" : "off");
     return;
 #endif
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     /* Smart Pro S: no /dev/disp; the panel's backlight class (if any) and a black frame */
     {
         DIR *d = opendir("/sys/class/backlight"); struct dirent *e;
@@ -494,7 +569,7 @@ static void release_flag(const char *name) {
     unlink(marker);
 }
 void Sys_stockVisible(bool visible) {
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
     (void)visible; return;     /* Smart Pro S: keymon keeps running (volume, power, Home panel) */
 #endif
     if (!stock_active || stock_shown == visible) return;
@@ -873,7 +948,7 @@ void Sys_keepAwake(bool on) { (void)on; }
 #endif
 #else
 void Sys_keepAwake(bool on) { (void)on; }
-#ifdef NXT_TUBE_DEV_TG5050
+#ifdef NXT_TUBE_SPS_STOCK
 bool Sys_volumeExternal(void) { return true; }
 #else
 bool Sys_volumeExternal(void) { return false; }

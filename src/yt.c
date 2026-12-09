@@ -164,7 +164,11 @@ static void scopy(char *dst, size_t n, const char *src) {
     for (size_t i = 0; i < k; i++) if (dst[i] == '\n' || dst[i] == '\r' || dst[i] == '\t') dst[i] = ' ';
 }
 
+static bool looks_429(const char *e) { return e && (strstr(e, "429") || strstr(e, "Too Many Requests") || strstr(e, "but not one of 40")); }
+static volatile bool swap_hold;    /* the yt-dlp runtime is being swapped: no helper work */
+
 /* ---------- process runner ---------- */
+char **Yt_env(void);
 static char **build_env(void) {
     static char pathv[2400], home[1100], xdg[1100], deno[1100], ld[2400];
     const char *old_path = getenv("PATH"), *old_ld = getenv("LD_LIBRARY_PATH");
@@ -326,7 +330,7 @@ static bool server_start(Server *sv, int index) {
     char *hello = server_line(sv, 60000);
     bool ok = hello && strstr(hello, "\"ready\"");
     free(hello);
-    if (!ok) { Log_msg("helper %d did not start", index); server_stop(sv); return false; }
+    if (!ok) { Log_msg("helper %d did not start", index); server_stop(sv); Ytdlp_report(YTDLP_BROKEN, "start"); return false; }
     Log_msg("helper %d ready in %.1fs", index, (SDL_GetTicks() - t0) / 1000.0);
     return true;
 }
@@ -355,6 +359,15 @@ static JSON_Value *server_call(Server *sv, int index, JSON_Value *req, int timeo
     }
     sv->failures = 0;
     JSON_Value *root = json_parse_string(reply);
+    {   JSON_Object *ro = json_value_get_object(root);
+        const char *e = ro && json_object_get_boolean(ro, "ok") != 1 ? json_object_get_string(ro, "error") : NULL;
+        const char *op = json_object_get_string(json_value_get_object(req), "op");
+        if (!ro || (e && (strstr(e, "NXT-BUG") || strstr(e, "ModuleNotFound") || strstr(e, "ImportError") ||
+                          (strstr(e, "please report this issue") && !looks_429(e) && !strstr(e, "Unable to download") && !strstr(e, "Unable to connect") &&
+                           !strstr(e, "timed out") && !strstr(e, "roxy") && !strstr(e, "etwork") && !strstr(e, "SSL") && !strstr(e, "onnection") && !strstr(e, "resolve")))))
+            Ytdlp_report(YTDLP_BROKEN, e ? e : "bad reply");
+        else if (!e && op && strcmp(op, "ping") && strcmp(op, "fetch")) Ytdlp_report(YTDLP_WORKS, op);
+    }
     free(reply);
     JSON_Object *o = json_value_get_object(root);
     if (!o) { json_value_free(root); snprintf(error, error_size, "Trả lời lạ từ yt-dlp"); return NULL; }
@@ -362,6 +375,8 @@ static JSON_Value *server_call(Server *sv, int index, JSON_Value *req, int timeo
         const char *e = json_object_get_string(o, "error");
         map_error(e ? e : "", error, error_size);
         Log_msg("helper error: %.300s", e ? e : "?");
+        const char *op = json_object_get_string(json_value_get_object(req), "op");
+        if (looks_429(e) && !(op && !strcmp(op, "fetch"))) Yt_note429("yt-dlp");
         json_value_free(root);
         return NULL;
     }
@@ -644,16 +659,56 @@ static Job *find(int id) {
  * lists and whatever the direct API could not answer */
 static bool account_job(const Job *j) { return j->kind == K_SEARCH && (!strncmp(j->arg, "@yt:", 4) || !strncmp(j->arg, "@music:", 7) || !strncmp(j->arg, "@radio:", 7)); }
 static bool for_fast(const Job *j) { return account_job(j) || (!j->need_helper && j->kind != K_CHANNEL && j->kind != K_FETCH && native_ok()); }
+/* YouTube's "slow down" (HTTP 429): background work stops for a while, doubling up to 16 min */
+static volatile Uint32 throttle_until; static Uint32 throttle_len;
+static volatile bool quiet;          /* a video decodes: background resolves stay off yt-dlp */
+void Yt_note429(const char *where) {
+    Uint32 now = SDL_GetTicks();
+    if (throttle_until && (Sint32)(now - throttle_until) < 0) return;   /* already backing off */
+    throttle_len = throttle_len && now - throttle_until < 10 * 60000u ? (throttle_len * 2 > 16 * 60000u ? 16 * 60000u : throttle_len * 2) : 2 * 60000u;
+    throttle_until = now + throttle_len; if (!throttle_until) throttle_until = 1;
+    Log_msg("YouTube asks to slow down (%s): background requests paused %u min", where, throttle_len / 60000);
+}
+bool Yt_throttled(void) { Uint32 t = throttle_until; return t && (Sint32)(SDL_GetTicks() - t) < 0; }
+void Yt_setQuiet(bool q) { quiet = q; }
 static Job *next_job(bool fast_lane) {
     Job *best = NULL;
+    bool slow = Yt_throttled();
+    if (!fast_lane && swap_hold) return NULL;
     for (int i = 0; i < MAX_JOBS; i++) {
         Job *j = &jobs[i];
         if (!j->used || j->state != JOB_NONE) continue;
         if (for_fast(j) != fast_lane) continue;
         if (!j->priority && (fast_lane ? bg_fast : bg_running) > 0) continue;   /* at most one prefetch at a time */
+        if (!j->priority && slow) continue;                                       /* 429: background waits */
         if (!best || (j->priority && !best->priority) || (j->priority == best->priority && (j->priority ? j->id > best->id : j->id < best->id))) best = j;
     }
     return best;
+}
+/* ---------- runtime swap (automatic yt-dlp update / rollback) ----------
+ * The helpers are stopped while yt-dlp-runtime is renamed: a running Python would
+ * otherwise read the rest of its modules from the new directory. */
+static int helper_active;
+bool Yt_pauseHelpers(int wait_ms) {
+    pthread_mutex_lock(&lock);
+    swap_hold = true;
+    Uint32 until = SDL_GetTicks() + wait_ms;
+    while (helper_active > 0 && (Sint32)(SDL_GetTicks() - until) < 0) {
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+        pthread_cond_timedwait(&wake, &lock, &ts);
+    }
+    bool ok = helper_active == 0;
+    if (!ok) { swap_hold = false; pthread_cond_broadcast(&wake); }
+    pthread_mutex_unlock(&lock);
+    if (ok) for (int i = 0; i < NSERVERS; i++) server_stop(&servers[i]);
+    return ok;
+}
+void Yt_resumeHelpers(void) {
+    pthread_mutex_lock(&lock);
+    helper_disabled = false;
+    for (int i = 0; i < NSERVERS; i++) servers[i].failures = 0;
+    swap_hold = false; pthread_cond_broadcast(&wake);
+    pthread_mutex_unlock(&lock);
 }
 static bool do_list(int w, const Job *job, VideoList *list, char *error, size_t es) {
     char target[400], count[16];
@@ -700,21 +755,21 @@ static bool do_resolve(int w, const Job *job, StreamInfo *stream, char *error, s
         json_object_set_string(r, "id", job->arg);
         const char *vis = Innertube_visitor();
         if (vis && *vis) json_object_set_string(r, "visitor_data", vis);
-        /* visionOS cannot play "made for kids" videos (cartoons etc.): those go straight to the
-         * TV / embedded clients, which need the JS player (solved with Deno) */
+        /* the direct API (visionOS, then iOS Producer for "made for kids" videos) could not answer:
+         * yt-dlp's own default choice first (kept current by the automatic yt-dlp update),
+         * then the clients that worked here before; a time budget so nobody waits minutes */
         JSON_Value *cl = json_value_init_array(); JSON_Array *ca = json_value_get_array(cl);
-        static const char *const JS_CLIENTS[] = {"tv_samsung", "web_embedded", "tv", "tv_downgraded"};
+        static const char *const JS_CLIENTS[] = {"tv_samsung", "web_embedded", "tv"};
         char best[24]; pthread_mutex_lock(&lock); scopy(best, sizeof(best), kids_best); pthread_mutex_unlock(&lock);
         if (!job->skip_visionos) json_array_append_string(ca, "visionos");
-        if (best[0]) json_array_append_string(ca, best);
-        for (int i = 0; i < 4; i++) if (strcmp(best, JS_CLIENTS[i])) json_array_append_string(ca, JS_CLIENTS[i]);
         json_array_append_string(ca, "default");
-        if (job->skip_visionos) json_array_append_string(ca, "visionos");
-        json_array_append_string(ca, "visionos-page");
-        json_array_append_string(ca, "web_safari");
+        if (best[0] && strcmp(best, "default")) json_array_append_string(ca, best);
+        for (int i = 0; i < 3; i++) if (strcmp(best, JS_CLIENTS[i])) json_array_append_string(ca, JS_CLIENTS[i]);
+        if (!job->skip_visionos) json_array_append_string(ca, "visionos-page");
+        json_object_set_number(r, "budget", job->priority ? 45 : 30);
         json_object_set_value(r, "clients", cl);
         Uint32 t0 = SDL_GetTicks();
-        JSON_Value *root = server_call(&servers[w], w, req, 150, error, es);   /* JS clients are slow on the A133 */
+        JSON_Value *root = server_call(&servers[w], w, req, 75, error, es);   /* JS clients are slow on the A133; the helper keeps to its budget */
         json_value_free(req);
         if (root) {
             JSON_Object *data = json_object_get_object(json_value_get_object(root), "data");
@@ -723,7 +778,7 @@ static bool do_resolve(int w, const Job *job, StreamInfo *stream, char *error, s
             if (ok) {
                 Uint32 took = SDL_GetTicks() - t0;
                 Log_msg("resolved via %s in %.1fs", client ? client : "?", took / 1000.0);
-                if (client && strncmp(client, "visionos", 8) && strcmp(client, "default")) {
+                if (client && strncmp(client, "visionos", 8)) {
                     pthread_mutex_lock(&lock); scopy(kids_best, sizeof(kids_best), client); pthread_mutex_unlock(&lock);
                     kids_fast = took < 12000;
                 }
@@ -756,12 +811,23 @@ static bool do_resolve(int w, const Job *job, StreamInfo *stream, char *error, s
 static void *work(void *arg) {
     int w = (int)(intptr_t)arg;
     if (w == 0) {
-        /* warm the helper only after the app has settled, so it does not slow the first video */
+        /* warm the helper (Python: seconds of full CPU on these chips) only once the app has settled
+         * and no video is opening or playing, so it never slows a video; a job that needs it starts it at once */
         pthread_mutex_lock(&lock);
-        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 8;
-        while (running && !next_job(false)) if (pthread_cond_timedwait(&wake, &lock, &ts)) break;
-        bool r = running; pthread_mutex_unlock(&lock);
-        if (r && !helper_disabled) server_start(&servers[0], 0);
+        Uint32 t_start = SDL_GetTicks();
+        bool need = false;
+        while (running) {
+            if (next_job(false)) { need = true; break; }
+            Uint32 el = SDL_GetTicks() - t_start;
+            if (el > 25000 && !quiet) break;
+            if (el > 10 * 60000u) break;
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 3;
+            pthread_cond_timedwait(&wake, &lock, &ts);
+        }
+        bool r = running && !swap_hold; if (r) helper_active++;
+        pthread_mutex_unlock(&lock);
+        if (r && !helper_disabled && (need || !quiet)) server_start(&servers[0], 0);
+        if (r) { pthread_mutex_lock(&lock); helper_active--; pthread_cond_broadcast(&wake); pthread_mutex_unlock(&lock); }
     }
     pthread_mutex_lock(&lock);
     while (running) {
@@ -770,6 +836,7 @@ static void *work(void *arg) {
         j->state = JOB_RUNNING;
         bool bg = !j->priority;
         if (bg) bg_running++;
+        helper_active++;
         Job copy = *j;
         pthread_mutex_unlock(&lock);
         char error[200] = "";
@@ -806,6 +873,7 @@ static void *work(void *arg) {
         if (!ok && !*error) snprintf(error, sizeof(error), "Không đọc được dữ liệu YouTube");
         pthread_mutex_lock(&lock);
         if (bg) bg_running--;
+        helper_active--;
         j = find(copy.id);
         if (j) {
             j->list = list; j->stream = stream; free(j->text); j->text = text;
@@ -887,6 +955,7 @@ static void *fast_work(void *arg) {
             VideoList_clear(&list);
             /* hand it to yt-dlp; an unplayable video says so there too */
             Log_msg("%s %s: direct API failed (%s), using yt-dlp", copy.kind == K_RESOLVE ? "resolve" : "search", copy.arg, why);
+            if (looks_429(why)) Yt_note429(copy.kind == K_RESOLVE ? "player" : "search");
             bool hard = strstr(why, "LOGIN_REQUIRED") || strstr(why, "no results") || strstr(why, "bad JSON");
             if (hard && ++native_fails >= 4) { native_off_until = SDL_GetTicks() + 10 * 60 * 1000; native_fails = 0; Log_msg("direct API paused for 10 min"); }
             if (j) {
@@ -895,7 +964,7 @@ static void *fast_work(void *arg) {
                 if (copy.kind == K_RESOLVE && *why && !strstr(why, "LOGIN_REQUIRED") && !strstr(why, "bad JSON") && !strstr(why, "HTTP") && !strstr(why, "timed out")) j->skip_visionos = true;
                 /* a prefetch that needs the JS player (Deno) costs a lot of CPU and heat:
                  * leave it for when the video is actually opened */
-                if (j->skip_visionos && bg && !kids_fast) {
+                if (bg && (quiet || Yt_throttled() || (j->skip_visionos && !kids_fast))) {
                     j->state = JOB_FAILED; scopy(j->error, sizeof(j->error), "deferred");
                     scopy(deferred[deferred_next], sizeof(deferred[0]), copy.arg); deferred_next = (deferred_next + 1) % 32;
                 }
@@ -1021,3 +1090,5 @@ bool Yt_cachedStream(const char *id, StreamInfo *out) {
     pthread_mutex_unlock(&lock);
     return ok;
 }
+
+char **Yt_env(void) { return build_env(); }   /* caller frees the array (not the strings) */

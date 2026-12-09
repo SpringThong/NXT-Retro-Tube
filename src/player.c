@@ -12,6 +12,7 @@
 #include "sonic.h"
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 #include <libavutil/opt.h>
@@ -23,6 +24,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <unistd.h>
 
 #define OUT_RATE 48000
 #define PKT_AHEAD_SEC 45.0
@@ -168,6 +170,10 @@ static struct {
     struct SwsContext *sws; uint8_t *conv[4]; int conv_ls[4]; int conv_w, conv_h;
     int degrade; bool hifps, resyncing;
     bool full60, cap30;   /* full60: setting; cap30: this 60 fps video shows up to ~30 pictures a second */
+    bool cap30_auto;      /* cap30 came from an overload (2.8.3): goes back to 60 once the decoder keeps up again */
+    int ovl_events; Uint32 ovl_since; bool overload_hd;   /* overloads in the last minute; 1080p60 too heavy: tell the app */
+    struct SwsContext *dsws; unsigned stat_scale_ms;      /* 1080p at 50/60 fps: halved on the video thread before upload */
+    void *hw; bool want_hw, hw_failed; AVBSFContext *bsf; AVCodecParameters *vpar;   /* hardware H.264 decoder (2.8.3, test) */
     float fade;
     bool boost;            /* this video needed full CPU speed once: keep it */
     Uint32 last_show; unsigned shown, stat_frames, stat_drop; Uint32 stat_at, stat_upload_ms; 
@@ -231,7 +237,7 @@ static int interrupt_cb(void *opaque) {
 /* ---------- audio ---------- */
 /* volume boost (soft limiter, no harsh clipping), "clear voice" (2.8 kHz presence lift + 110 Hz high-pass)
  * and EQ presets (2.4.1): one chain of up to 6 biquads, run only when something is on */
-static struct { int boost; bool voice; int eq; int nf; float b[6][5]; float z[6][2][2]; } FX;
+static struct { int boost; bool voice; int eq; int nf; float b[6][5]; float z[6][2][2]; float lim; float bal_l, bal_r; } FX = {.lim = 1, .bal_l = 1, .bal_r = 1};
 static void biquad_design(float *c, int type, double f0, double q, double gain_db) {
     double A = pow(10, gain_db / 40), w = 2 * M_PI * f0 / OUT_RATE, cw = cos(w), sw = sin(w), al = sw / (2 * q);
     double b0, b1, b2, a0, a1, a2;
@@ -260,7 +266,7 @@ static void fx_build(void) {
 }
 void Player_setBoost(int level, bool voice) {
     pthread_mutex_lock(&P.lock);
-    FX.boost = level < 0 ? 0 : level > 3 ? 3 : level; FX.voice = voice; fx_build();
+    FX.boost = level < 0 ? 0 : level > 6 ? 6 : level; FX.voice = voice; fx_build();
     pthread_mutex_unlock(&P.lock);
 }
 void Player_setEq(int preset) {
@@ -277,13 +283,33 @@ static void fx_apply(float *out, int frames) {
             FX.z[f][ch][0] = z1; FX.z[f][ch][1] = z2;
         }
     }
-    /* EQ lifts and boost go through the soft limiter so nothing clips */
+    /* EQ lifts and boost: a limiter (instant attack, 200 ms release) keeps loud parts from being
+     * squashed into distortion at 300-400 %, then the soft knee catches what is left: nothing clips */
     float g = FX.boost ? 1.0f + 0.5f * FX.boost : (FX.voice || FX.eq) ? 0.85f : 1.0f;
-    for (int i = 0; i < frames * 2; i++) {
-        float x = out[i] * g, a = fabsf(x);
-        if (a > 0.6f) { float o = a - 0.6f; a = 0.6f + 0.4f * o / (o + 0.4f); x = x < 0 ? -a : a; }   /* knee at -4.4 dBFS, never above 1 */
-        out[i] = x;
+    const float ceil_ = 0.85f, rel = 1.0f / (0.2f * OUT_RATE);
+    float lim = FX.lim;
+    for (int i = 0; i < frames; i++) {
+        float l = out[i * 2] * g, r = out[i * 2 + 1] * g;
+        if (g > 1.0f) {
+            float pk = fmaxf(fabsf(l), fabsf(r)), t = pk > ceil_ ? ceil_ / pk : 1.0f;
+            if (t < lim) lim = t; else lim += (t - lim) * rel;
+            l *= lim; r *= lim;
+        }
+        for (int ch = 0; ch < 2; ch++) {
+            float x = ch ? r : l, a = fabsf(x);
+            if (a > 0.6f) { float o = a - 0.6f; a = 0.6f + 0.4f * o / (o + 0.4f); x = x < 0 ? -a : a; }   /* knee at -4.4 dBFS, never above 1 */
+            out[i * 2 + ch] = x;
+        }
     }
+    FX.lim = lim;
+}
+/* left / right balance (2.8.1): -100 = only the left speaker ... +100 = only the right one */
+void Player_setBalance(int b) {
+    if (b < -100) b = -100; if (b > 100) b = 100;
+    pthread_mutex_lock(&P.lock);
+    FX.bal_l = b > 0 ? 1.0f - b / 100.0f : 1.0f;
+    FX.bal_r = b < 0 ? 1.0f + b / 100.0f : 1.0f;
+    pthread_mutex_unlock(&P.lock);
 }
 static void audio_callback(void *u, Uint8 *stream, int len) {
     (void)u;
@@ -306,6 +332,7 @@ static void audio_callback(void *u, Uint8 *stream, int len) {
         }
         P.clock_ticks = SDL_GetTicks();
         if (FX.boost || FX.nf) fx_apply(out, done);
+        if (FX.bal_l < 1.0f || FX.bal_r < 1.0f) for (int i = 0; i < done; i++) { out[i * 2] *= FX.bal_l; out[i * 2 + 1] *= FX.bal_r; }
         { float g = P.gain * P.fade; if (g < 0.999f) for (int i = 0; i < done * 2; i++) out[i] *= g; }
         if (done < frames) {
             if (P.aq.eof && P.audio_eof_done && !P.rcount) P.ended = true;
@@ -395,10 +422,67 @@ static void *audio_thread(void *u) {
 }
 
 /* ---------- video ---------- */
+/* Wait for room in the picture queue. When nobody shows the pictures (another screen, the small
+ * player, a CPU-drawn UI busy redrawing), the oldest ones whose time has passed are dropped here,
+ * so the decoder keeps pace with the sound instead of stalling and falling seconds behind (2.8.5).
+ * Called with P.lock held. */
+static void wait_room(int cur) {
+    while (!atomic_load(&P.quit) && P.serial == cur && P.fcount >= VFRAMES && !P.vswitch) {
+        if (P.started && !P.paused && P.fpts[P.fhead] < now_position_locked() - 0.12) {
+            av_frame_unref(P.frames[P.fhead]); P.fhead = (P.fhead + 1) % VFRAMES; P.fcount--; P.dropped++;
+            continue;
+        }
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 20 * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        pthread_cond_timedwait(&P.cond, &P.lock, &ts);
+    }
+}
+/* an overload while showing 60 fps: 30 for now (back to 60 later); 1080p at 50/60 that keeps
+ * overloading (3 times in a minute) is reported so the app can move to 720p60 (2.8.3) */
+static void overload(const char *why) {
+    Uint32 now = SDL_GetTicks();
+    if (!P.ovl_since || now - P.ovl_since > 60000) { P.ovl_since = now; P.ovl_events = 0; }
+    P.ovl_events++;
+    P.cap30 = true; P.cap30_auto = P.full60;
+    Log_msg("60 fps: decoder cannot keep up (%s), showing up to 30 pictures a second%s", why, P.cap30_auto ? " for now" : "");
+    if (P.height >= 1000 && P.ovl_events >= 3 && !P.overload_hd) { P.overload_hd = true; Log_msg("60 fps: %dp is too heavy here (%d overloads in a minute)", P.height, P.ovl_events); }
+}
+bool Player_takeOverload(void) {
+    pthread_mutex_lock(&P.lock); bool o = P.overload_hd; P.overload_hd = false; pthread_mutex_unlock(&P.lock);
+    return o;
+}
+/* 1080p at 50/60 fps: halve the picture here (video thread) so the upload on the screen thread
+ * takes a quarter of the time; the panel shows at most 1024 pixels across anyway */
+static AVFrame *half_size(AVFrame *f) {
+    if (!(P.hifps && f->height >= 1000 && !P.cap30) || (f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P)) return NULL;
+    Uint32 t0 = SDL_GetTicks();
+    int w = f->width / 2 & ~1, h = f->height / 2 & ~1;
+    P.dsws = sws_getCachedContext(P.dsws, f->width, f->height, f->format, w, h, AV_PIX_FMT_YUV420P, SWS_POINT, NULL, NULL, NULL);
+    if (!P.dsws) return NULL;
+    AVFrame *o = av_frame_alloc();
+    o->format = AV_PIX_FMT_YUV420P; o->width = w; o->height = h;
+    if (av_frame_get_buffer(o, 32) < 0) { av_frame_free(&o); return NULL; }
+    sws_scale(P.dsws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, o->data, o->linesize);
+    o->best_effort_timestamp = f->best_effort_timestamp; o->pts = f->pts;
+    P.stat_scale_ms += SDL_GetTicks() - t0;
+    return o;
+}
+#ifdef NXT_TUBE_HWDEC   /* A133 hardware decoder: kept for later, not in the 2.8.3 builds */
+#include "hwdec.inc"
+#else
+static void hw_start(void) { P.hw_failed = true; }
+static bool hw_feed(AVPacket *p) { (void)p; return false; }
+static void hw_frames(AVFrame *f, int cur, double drop) { (void)f; (void)cur; (void)drop; }
+static void hw_fail(const char *why) { (void)why; }
+static void hw_flush(void) {}
+static void hw_stop(void) { P.hw = NULL; }
+bool Player_hwCrashed(void) { return false; }
+#endif
 static void *video_thread(void *u) {
     (void)u;
     AVFrame *fr = av_frame_alloc();
-    int my_serial = -1, my_gen = -1;
+    int my_serial = -1, my_gen = -1, my_gen_seen = -1, ahead = 0;
+    Uint32 settle_until = 0;
     bool eof_sent = false;
     for (;;) {
         pthread_mutex_lock(&P.lock);
@@ -414,35 +498,62 @@ static void *video_thread(void *u) {
         if (pkt && serial == P.serial) hist_push(&P.vh, av_packet_clone(pkt), pts_in);
         int cur = P.serial; double drop = P.drop_v;
         double behind = pkt ? (now_position_locked() - pkt->pts * av_q2d(P.vtb)) : 0;
+        /* pictures before the seek / swap target are decoded only to rebuild the image: being
+         * "behind" there is normal and says nothing about whether the device keeps up (2.8.3) */
+        bool catchup = pkt && pts_in >= 0 && pts_in < drop - 0.05;
         bool late = P.started && P.state == PS_PLAYING && !P.paused && !P.buffering && P.fcount == 0;
         pthread_cond_broadcast(&P.cond);
         pthread_mutex_unlock(&P.lock);
         if (!pkt) eof_sent = true;
         if (pkt && serial != cur) { av_packet_free(&pkt); continue; }
-        if (cur != my_serial) { avcodec_flush_buffers(P.vdec); my_serial = cur; eof_sent = false; P.degrade = 0; P.vdec->skip_loop_filter = AVDISCARD_DEFAULT; P.vdec->skip_frame = AVDISCARD_DEFAULT; }
+        if (cur != my_serial) {
+            avcodec_flush_buffers(P.vdec); my_serial = cur; eof_sent = false; P.degrade = 0; P.vdec->skip_loop_filter = AVDISCARD_DEFAULT; P.vdec->skip_frame = AVDISCARD_DEFAULT;
+            settle_until = SDL_GetTicks() + 2000; ahead = 0;
+            if (P.cap30_auto) { P.cap30 = P.hifps && !P.full60; P.cap30_auto = false; }   /* a seek starts fresh: 720p60 stays 60 */
+            if (P.hw) hw_flush();
+        }
+        if (my_gen_seen != P.vgen) { my_gen_seen = P.vgen; settle_until = SDL_GetTicks() + 2000; ahead = 0; }   /* quality swap */
+        bool settling = catchup || (Sint32)(SDL_GetTicks() - settle_until) < 0;
         /* Adaptive quality: when decoding falls behind the audio clock, skip the
          * deblocking filter first, then non-reference frames, instead of
          * letting picture and sound drift apart. */
-        if (pkt && late && behind > 0.25 && P.degrade < 2) {
+        if (pkt && late && behind > 0.25 && P.degrade < 2 && !settling) {
             P.degrade++; P.boost = true; Log_msg("decoder behind %.2fs: degrade level %d", behind, P.degrade);
-            /* "real 60 fps" asked but this device cannot keep up with this video: back to the light mode */
-            if (P.degrade >= 2 && P.hifps && !P.cap30) { P.cap30 = true; Log_msg("60 fps: decoder cannot keep up, showing up to 30 pictures a second"); }
+            /* "real 60 fps" asked but this device cannot keep up with this part of the video: 30 for now */
+            if (P.degrade >= 2 && P.hifps && !P.cap30) overload("decoder behind");
         }
         else if (pkt && P.degrade > 0 && behind < -0.5 && !P.hifps) { P.degrade = 0; }
         /* far behind the sound: stop decoding until the next keyframe and rejoin there,
          * instead of showing pictures that trail the audio */
         if (pkt && P.started && !P.paused && behind > 0.7 && !(pkt->flags & AV_PKT_FLAG_KEY)) {
-            if (!P.resyncing) { P.resyncing = true; Log_msg("video %.2fs behind: skipping to the next keyframe", behind); }
-            if (P.hifps && !P.cap30) { P.cap30 = true; P.degrade = 2; Log_msg("60 fps: decoder cannot keep up, showing up to 30 pictures a second"); }
+            if (!P.resyncing) { P.resyncing = true; Log_msg("video %.2fs behind: skipping to the next keyframe%s", behind, settling ? " (after a seek)" : ""); }
+            if (P.hifps && !P.cap30 && !settling) { P.degrade = 2; overload("far behind"); }
             pthread_mutex_lock(&P.lock); P.dropped++; pthread_mutex_unlock(&P.lock);
             av_packet_free(&pkt); continue;
         }
         if (pkt && P.resyncing && (pkt->flags & AV_PKT_FLAG_KEY)) P.resyncing = false;
-        /* 1080p+ on four A53 cores: deblock only reference frames from the start */
-        /* 60 fps on four A53 cores: no deblocking and no non-reference pictures from the
-         * start (about half the work); shown at up to 30 fps, in step with the sound */
+        /* back to real 60 fps once the decoder has kept ahead for a while (longer after each overload) */
+        if (pkt && P.cap30_auto && !settling && P.started && !P.paused) {
+            if (behind < -0.15) ahead++; else if (behind > 0.05) ahead = 0;
+            int need = (int)((P.fps > 0 ? P.fps : 60) * 5) * (P.ovl_events > 0 ? P.ovl_events : 1);
+            if (ahead > need) {
+                P.cap30 = false; P.cap30_auto = false; P.degrade = 0; ahead = 0;
+                Log_msg("60 fps: the decoder keeps up again, back to 60 pictures a second");
+            }
+        }
+        /* 60 fps on four A53 cores: no deblocking from the start (much less work). At 30-for-now
+         * (cap30) every picture is still decoded up to 720p, so 30 really means 30 even steps;
+         * only 1080p skips the non-reference pictures there, and anything skips them while far behind */
         P.vdec->skip_loop_filter = P.degrade >= 1 || P.hifps ? AVDISCARD_ALL : P.vdec->height >= 1000 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
-        P.vdec->skip_frame = P.cap30 || (P.degrade >= 2 && behind > 0.4) ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+        P.vdec->skip_frame = (P.cap30 && P.height >= 1000) || (P.degrade >= 2 && behind > 0.4 && !settling) ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+        if (P.want_hw && !P.hw && !P.hw_failed && pkt) hw_start();
+        if (P.hw) {   /* hardware decoder: frames come back through hw_frames() below */
+            bool ok = hw_feed(pkt);
+            av_packet_free(&pkt);
+            if (!ok) { hw_fail("feed"); continue; }
+            hw_frames(fr, cur, drop);
+            continue;
+        }
         int r = avcodec_send_packet(P.vdec, pkt);
         av_packet_free(&pkt);
         if (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_EOF) continue;
@@ -451,14 +562,19 @@ static void *video_thread(void *u) {
             if (pts >= 0 && pts < drop - 0.001) { av_frame_unref(fr); continue; }
             pthread_mutex_lock(&P.lock);
             P.decoded++;
-            while (!atomic_load(&P.quit) && P.serial == cur && P.fcount >= VFRAMES && !P.vswitch) pthread_cond_wait(&P.cond, &P.lock);
+            wait_room(cur);
             if (atomic_load(&P.quit) || P.serial != cur || P.vswitch) { pthread_mutex_unlock(&P.lock); av_frame_unref(fr); break; }
             int slot = (P.fhead + P.fcount) % VFRAMES;
             if (!P.frames[slot]) P.frames[slot] = av_frame_alloc();
-            av_frame_move_ref(P.frames[slot], fr);
+            pthread_mutex_unlock(&P.lock);
+            AVFrame *half = half_size(fr);
+            pthread_mutex_lock(&P.lock);
+            if (atomic_load(&P.quit) || P.serial != cur || P.vswitch) { pthread_mutex_unlock(&P.lock); av_frame_unref(fr); av_frame_free(&half); break; }
+            if (half) { av_frame_unref(fr); av_frame_move_ref(P.frames[slot], half); av_frame_free(&half); }
+            else av_frame_move_ref(P.frames[slot], fr);
             P.fpts[slot] = pts >= 0 ? pts : (P.fcount ? P.fpts[(slot + VFRAMES - 1) % VFRAMES] + 1.0 / (P.fps > 0 ? P.fps : 30) : 0);
             P.fcount++;
-            P.width = P.frames[slot]->width; P.height = P.frames[slot]->height;
+            if (P.frames[slot]->height * 2 > P.height || P.frames[slot]->height >= 1000) { P.width = P.frames[slot]->width; P.height = P.frames[slot]->height; }
             pthread_cond_broadcast(&P.cond);
             pthread_mutex_unlock(&P.lock);
         }
@@ -475,6 +591,7 @@ static double pkt_ts(AVFormatContext *f, AVPacket *p) {
 }
 static void *demux_thread(void *u) {
     Demux *d = u;
+    int reopens = 0;
     int errors = 0;
     for (;;) {
         pthread_mutex_lock(&P.lock);
@@ -513,6 +630,17 @@ static void *demux_thread(void *u) {
             if (r == AVERROR_EXIT || d->seek_pending || atomic_load(&P.quit)) continue;
             if (r == AVERROR(EAGAIN)) { av_usleep(10000); continue; }
             if (r != AVERROR_EOF && ++errors < 6 && !(d->fmt->pb && avio_feof(d->fmt->pb))) { Log_msg("read error: %s (retry)", av_err2str(r)); av_usleep(500000); continue; }
+            /* bad data in the middle of a video (a broken answer from the video server): read again
+             * from where this stream stopped instead of ending the video and jumping to the next (2.8.3) */
+            if (r != AVERROR_EOF && reopens < 3 && !P.live) {
+                pthread_mutex_lock(&P.lock);
+                double at = d->vidx >= 0 ? P.vq.last_ts : P.aq.last_ts, dur = P.duration;
+                if (at < 0) at = now_position_locked();
+                bool mid = P.started && at >= 0 && (dur <= 0 || at < dur - 3);
+                if (mid) { d->seek_to = at; d->seek_pending = true; }
+                pthread_mutex_unlock(&P.lock);
+                if (mid) { reopens++; errors = 0; Log_msg("read error at %.1fs: %s, reading again from there (%d)", at, av_err2str(r), reopens); continue; }
+            }
             Log_msg("demux end: %s", av_err2str(r));
             pthread_mutex_lock(&P.lock);
             if (d->vidx >= 0) { P.vq.eof = true; P.snap_pending = false; }
@@ -665,7 +793,10 @@ static void *opener(void *u) {
         int rv = 0, ra = 0;
         if (want_v && !threaded) rv = open_demux(&P.dx[0], s->video_url, s->video_size, true, false);
         if (s->audio_url) ra = open_demux(&P.dx[1], s->audio_url, s->audio_size, true, false);
+        double ta = SDL_GetTicks() / 1000.0 - t0;
         if (threaded) { pthread_join(th, NULL); rv = po.result; }
+        double tv = SDL_GetTicks() / 1000.0 - t0;
+        if (tv > 2.0 || ta > 2.0) Log_msg("slow open: sound ready after %.2fs, picture after %.2fs (%s)", ta, tv, tv > ta + 1 ? "the video server answered late" : "both slow: network");
         r = rv < 0 ? rv : ra;
         if (r < 0) Log_msg("parallel open: video %d audio %d", rv, ra);
     }
@@ -706,6 +837,7 @@ static void *opener(void *u) {
         P.vtb = st->time_base;
         P.fps = av_q2d(st->avg_frame_rate) > 0 ? av_q2d(st->avg_frame_rate) : s->video_fps;
         P.hifps = P.fps > 40 || (P.fps > 31 && st->codecpar->height >= 1000); P.cap30 = P.hifps && !P.full60;
+        avcodec_parameters_free(&P.vpar); P.vpar = avcodec_parameters_alloc(); if (P.vpar) avcodec_parameters_copy(P.vpar, st->codecpar);
         snprintf(P.vcodec, sizeof(P.vcodec), "%s", avcodec_get_name(st->codecpar->codec_id));
         P.width = st->codecpar->width; P.height = st->codecpar->height;
     }
@@ -851,6 +983,8 @@ void Player_close(void) {
         memset(d, 0, sizeof(*d));
     }
     P.ndx = 0;
+    if (P.hw) hw_stop();
+    avcodec_parameters_free(&P.vpar); sws_freeContext(P.dsws); P.dsws = NULL;
     avcodec_free_context(&P.vdec); avcodec_free_context(&P.adec);
     swr_free(&P.swr);
     if (P.sonic) { sonicDestroyStream(P.sonic); P.sonic = NULL; }
@@ -882,6 +1016,7 @@ bool Player_open(const PlayerSource *src) {
     P.live = src->live; P.audio_only = src->audio_only;
     P.duration = 0; P.start = src->start; P.error[0] = 0;
     P.decoded = P.dropped = 0; P.av_offset_ms = 0; P.degrade = 0; P.hifps = P.resyncing = P.cap30 = false; P.boost = false; P.stat_at = 0;
+    P.cap30_auto = false; P.ovl_events = 0; P.ovl_since = 0; P.overload_hd = false; P.hw_failed = false;
     P.width = src->video_height * 16 / 9; P.height = src->video_height; P.fps = src->video_fps; P.kbps = src->video_kbps;
     P.vcodec[0] = P.acodec[0] = 0;
     P.preview = true;
@@ -926,6 +1061,7 @@ static void *switcher(void *u) {
         for (int i = 0; i < P.fcount; i++) av_frame_unref(P.frames[(P.fhead + i) % VFRAMES]);
         P.fcount = 0;
         avcodec_free_context(&P.vdec);
+        if (P.hw) hw_stop();
         P.has_video = false; P.audio_only = true; P.vgen++;
         P.vswitch = false; pthread_cond_broadcast(&P.cond);
         pthread_mutex_unlock(&P.lock);
@@ -966,6 +1102,9 @@ static void *switcher(void *u) {
     P.vtb = st->time_base;
     P.fps = av_q2d(st->avg_frame_rate) > 0 ? av_q2d(st->avg_frame_rate) : q->fps;
     P.hifps = P.fps > 40 || (P.fps > 31 && st->codecpar->height >= 1000); P.cap30 = P.hifps && !P.full60; P.resyncing = false;
+    P.cap30_auto = false; P.ovl_events = 0; P.ovl_since = 0;
+    if (P.hw) hw_stop(); P.hw_failed = false;
+    avcodec_parameters_free(&P.vpar); P.vpar = avcodec_parameters_alloc(); if (P.vpar) avcodec_parameters_copy(P.vpar, st->codecpar);
     snprintf(P.vcodec, sizeof(P.vcodec), "%s", avcodec_get_name(st->codecpar->codec_id));
     P.width = st->codecpar->width; P.height = st->codecpar->height; P.kbps = q->kbps;
     P.has_video = true; P.audio_only = false; P.degrade = 0; P.vgen++;
@@ -1017,6 +1156,7 @@ bool Player_switchVideo(const PlayerSource *src) {
 }
 void Player_setAvOffset(int ms) { pthread_mutex_lock(&P.lock); P.user_offset = ms / 1000.0; pthread_mutex_unlock(&P.lock); }
 void Player_setFade(float f) { pthread_mutex_lock(&P.lock); P.fade = f < 0 ? 0 : f > 1 ? 1 : f; pthread_mutex_unlock(&P.lock); }
+void Player_setHwDecode(bool on) { pthread_mutex_lock(&P.lock); P.want_hw = on; pthread_mutex_unlock(&P.lock); }
 void Player_setFull60(bool on) { pthread_mutex_lock(&P.lock); P.full60 = on; if (P.hifps) P.cap30 = !on; pthread_mutex_unlock(&P.lock); }
 void Player_setGain(float g) { pthread_mutex_lock(&P.lock); P.gain = g < 0 ? 0 : g > 1 ? 1 : g; pthread_mutex_unlock(&P.lock); }
 double Player_latencyMs(void) { return P.latency * 1000; }
@@ -1170,7 +1310,45 @@ bool Player_active(void) { pthread_mutex_lock(&P.lock); bool a = P.active; pthre
 
 void Player_releaseTexture(void) { if (frame_tex) SDL_DestroyTexture(frame_tex); frame_tex = NULL; tex_w = tex_h = 0; }
 
+/* CPU-drawn screens (Smart Pro S, 2.8.5): SDL's own YUV texture turned every 720p picture into RGB
+ * in plain C (~28 ms a picture there). Instead the picture is converted here by FFmpeg (ARM NEON when
+ * the size stays the same) straight to the size it is shown at, so the blit is a plain copy, and a
+ * picture shown small (the mini player) costs next to nothing. */
+static int tgt_w, tgt_h;                 /* size on screen in panel pixels; 0 = the picture's own size */
+static int soft_ren = -1;                /* the renderer draws with the CPU */
+static SDL_Renderer *soft_for;
+void Player_setTargetSize(int w, int h) { tgt_w = w; tgt_h = h; }
+static bool upload_soft(SDL_Renderer *r, AVFrame *f) {
+    int dw = f->width, dh = f->height;
+    if (tgt_w > 0 && tgt_h > 0 && (tgt_w < dw || tgt_h < dh)) {
+        double sc = fmin((double)tgt_w / f->width, (double)tgt_h / f->height);
+        dw = (int)(f->width * sc + 0.5) & ~1; dh = (int)(f->height * sc + 0.5) & ~1;
+        if (dw < 16) dw = 16; if (dh < 16) dh = 16;
+    }
+    if (!frame_tex || tex_yuv || tex_w != dw || tex_h != dh) {
+        if (frame_tex) SDL_DestroyTexture(frame_tex);
+        frame_tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, dw, dh);
+        if (!frame_tex) return false;
+        SDL_SetTextureBlendMode(frame_tex, SDL_BLENDMODE_NONE);
+        tex_yuv = false; tex_w = dw; tex_h = dh;
+    }
+    P.sws = sws_getCachedContext(P.sws, f->width, f->height, f->format, dw, dh, AV_PIX_FMT_BGRA,
+                                 dw == f->width && dh == f->height ? SWS_POINT : SWS_FAST_BILINEAR, NULL, NULL, NULL);
+    if (!P.sws) return false;
+    void *px; int pitch;
+    if (SDL_LockTexture(frame_tex, NULL, &px, &pitch)) return false;
+    uint8_t *dst[4] = {px, NULL, NULL, NULL}; int dls[4] = {pitch, 0, 0, 0};
+    sws_scale(P.sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, dst, dls);
+    SDL_UnlockTexture(frame_tex);
+    return true;
+}
 static bool upload(SDL_Renderer *r, AVFrame *f) {
+    if (soft_for != r) {
+        SDL_RendererInfo ri; soft_for = r;
+        soft_ren = !SDL_GetRendererInfo(r, &ri) && (ri.flags & SDL_RENDERER_SOFTWARE);
+        if (soft_ren) Log_msg("video: CPU-drawn screen, pictures converted to their size on screen");
+    }
+    if (soft_ren > 0) return upload_soft(r, f);
     if (!frame_tex || tex_w != f->width || tex_h != f->height) {
         if (frame_tex) SDL_DestroyTexture(frame_tex);
         tex_yuv = true;
@@ -1255,9 +1433,11 @@ bool Player_present(SDL_Renderer *r, SDL_Texture **texture, int *w, int *h) {
         Uint32 now = SDL_GetTicks();
         P.last_show = now; P.stat_frames++; P.stat_upload_ms += now - u0;
         if (now - P.stat_at >= 10000) {
-            if (P.stat_at) Log_msg("video: %.1f pictures/s shown, %u late-dropped, upload %.1f ms, decoded %u dropped %u, A/V %+d ms",
-                                   P.stat_frames * 1000.0 / (now - P.stat_at), P.stat_drop, P.stat_frames ? (double)P.stat_upload_ms / P.stat_frames : 0, P.decoded, P.dropped, P.av_offset_ms);
-            P.stat_at = now; P.stat_frames = 0; P.stat_drop = 0; P.stat_upload_ms = 0;
+            if (P.stat_at) Log_msg("video: %.1f pictures/s shown, %u late-dropped, upload %.1f ms%s, decoded %u dropped %u, A/V %+d ms%s%s",
+                                   P.stat_frames * 1000.0 / (now - P.stat_at), P.stat_drop, P.stat_frames ? (double)P.stat_upload_ms / P.stat_frames : 0,
+                                   P.stat_scale_ms ? " (halved first)" : "", P.decoded, P.dropped, P.av_offset_ms,
+                                   P.cap30 ? (P.cap30_auto ? ", 30 for now" : ", 30") : "", P.hw ? ", hardware decoder" : "");
+            P.stat_at = now; P.stat_frames = 0; P.stat_drop = 0; P.stat_upload_ms = 0; P.stat_scale_ms = 0;
         }
     }
     if (texture) *texture = frame_tex;
