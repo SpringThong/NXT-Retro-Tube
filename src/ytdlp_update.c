@@ -49,7 +49,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int ustate = YTDLP_IDLE;
 static volatile int uprogress;
 static char umsg[200];
-static bool running_thread, manual_req;
+static bool running_thread, manual_req, manual_run;
 static Uint32 started_at, next_try;
 static volatile bool busy_hint;        /* a video plays: download slowly */
 /* state file (data/ytdlp-update.txt): key value per line */
@@ -241,8 +241,10 @@ static int self_test(const char *dir, char *ver, size_t vn) {
     char deno[1200], plugins[1200];
     snprintf(deno, sizeof(deno), "deno:%s/deno", paths.bin);
     snprintf(plugins, sizeof(plugins), "%s/yt-dlp-plugins", paths.bin);
+    int fam = Net_mode();     /* the IP family that works with YouTube here (2.8.8) */
     const char *sa[] = {"yt-dlp", "--ignore-config", "--quiet", "--no-warnings", "--no-progress", "--socket-timeout", "15",
-                        "--js-runtimes", deno, "--plugin-dirs", plugins, "nxttube:serve", NULL};
+                        "--js-runtimes", deno, "--plugin-dirs", plugins, fam == 4 ? "--force-ipv4" : fam == 6 ? "--force-ipv6" : "nxttube:serve",
+                        fam ? "nxttube:serve" : NULL, NULL};
     if (!proc_start(&p, dir, sa)) return 0;
     int verdict = 0;
     if (!proc_line(&p, "@@NXT ", 120000, line, sizeof(line)) || !strstr(line, "\"ready\"")) { Log_msg("yt-dlp update: test: helper did not start"); goto out; }
@@ -316,7 +318,8 @@ static void *update_thread(void *arg) {
     if (!latest_sha(want, sizeof(want))) { set_msg(YTDLP_ERROR, "%s", T("Chưa kiểm tra được yt-dlp mới (mạng / giờ máy) · thử lại sau")); goto out; }
     pthread_mutex_lock(&lock); last_check = time(NULL); state_save(); pthread_mutex_unlock(&lock);
     if (!strcmp(want, have)) { set_msg(YTDLP_UPTODATE, T("yt-dlp %s là bản mới nhất"), ver); goto out; }
-    if (!strcmp(want, bad_sha)) { set_msg(YTDLP_UPTODATE, "%s", T("Bản yt-dlp mới nhất đã thử không chạy được · giữ bản đang dùng")); goto out; }
+    /* a version marked bad is skipped by the daily check; asking in Settings tries it again (2.8.7) */
+    if (!strcmp(want, bad_sha) && !manual_run) { set_msg(YTDLP_UPTODATE, "%s", T("Bản yt-dlp mới nhất đã thử không chạy được · giữ bản đang dùng")); goto out; }
     {   char rsha[65] = ""; char rp[1300]; snprintf(rp, sizeof(rp), "%s/.nxt-sha", ready);
         if (read_line(rp, rsha, sizeof(rsha)) && !strcmp(rsha, want)) { set_msg(YTDLP_READY, "%s", T("yt-dlp mới đã sẵn sàng · dùng từ lần mở app sau")); goto out; } }
     struct statvfs vs;
@@ -339,6 +342,25 @@ static void *update_thread(void *arg) {
     set_msg(YTDLP_TESTING, "%s", T("Đang chạy thử yt-dlp mới…"));
     char nver[40] = "";
     int t = self_test(stage, nver, sizeof(nver));
+    /* the test video failing says little when YouTube refuses this network or device right now
+     * (bot check, no playable formats): the yt-dlp in use answers the same test; if it fails too,
+     * nothing is marked bad and nothing is swapped, the check runs again later (2.8.7) */
+    if (t != 1) {
+        char cver[40] = "";
+        int c = self_test(rt, cver, sizeof(cver));
+        Log_msg("yt-dlp update: new %s test %d, current %s test %d", nver[0] ? nver : "?", t, cver[0] ? cver : "?", c);
+        if (c != 1) {
+            Ota_rmTree(stage);
+            pthread_mutex_lock(&lock); last_check = 0; if (!strcmp(bad_sha, want)) bad_sha[0] = 0; state_save(); pthread_mutex_unlock(&lock);
+            set_msg(YTDLP_ERROR, "%s", T("YouTube đang chặn video mẫu · chưa thử được yt-dlp mới, thử lại sau"));
+            goto out;
+        }
+        if (t < 0) {
+            Ota_rmTree(stage);
+            set_msg(YTDLP_ERROR, "%s", T("Chưa thử được yt-dlp mới (mạng) · thử lại sau"));
+            goto out;
+        }
+    }
     if (t == 0) {
         Ota_rmTree(stage);
         pthread_mutex_lock(&lock); snprintf(bad_sha, sizeof(bad_sha), "%s", want); state_save(); pthread_mutex_unlock(&lock);
@@ -346,7 +368,6 @@ static void *update_thread(void *arg) {
         goto out;
     }
     {   char a[1300]; snprintf(a, sizeof(a), "%s/.nxt-version", stage); write_line(a, nver); }
-    if (t < 0) Log_msg("yt-dlp update: %s: the test video could not be checked (network); used under watch", nver);
     if (rename(stage, ready)) { Ota_rmTree(stage); set_msg(YTDLP_ERROR, "%s", T("Không chuẩn bị được yt-dlp mới")); goto out; }
     if (apply_live(do_swap_in, ready)) {
         start_probation();
@@ -439,5 +460,6 @@ void Ytdlp_tick(Uint32 now, bool video_busy) {
     if (!manual && ss.battery >= 0 && ss.battery < 25 && !ss.charging) return;
     if (Ota_busy()) return;
     manual_req = false;
+    manual_run = manual;
     spawn_thread(update_thread);
 }

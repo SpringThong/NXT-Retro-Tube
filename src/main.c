@@ -1753,7 +1753,9 @@ static void kids_tick(void);
 static void quick_key(Key k) {
     if (k == K_UP) A.quickSel = (A.quickSel + QUICK_N - 1) % QUICK_N;
     else if (k == K_DOWN) A.quickSel = (A.quickSel + 1) % QUICK_N;
-#ifdef NXT_TUBE_PW
+#if defined(NXT_TUBE_PW) || defined(NXT_TUBE_SPS_STOCK)
+    /* the OS / firmware owns the volume keys; Left / Right here set the level directly
+     * (Smart Pro S Stock from 2.8.8: through the codec control that follows its volume keys) */
     else if ((k == K_LEFT || k == K_RIGHT) && !Player_usbOutput()) {
         int v = Sys_volume() + (k == K_RIGHT ? 1 : -1); Sys_setVolume(v < 0 ? 0 : v > 20 ? 20 : v);
         A.lastVol = Sys_volume(); A.volUntil = SDL_GetTicks() + 1600;
@@ -4349,7 +4351,7 @@ static void test_script(void) {
     switch (c) { case 'U': k = K_UP; break; case 'D': k = K_DOWN; break; case 'L': k = K_LEFT; break; case 'R': k = K_RIGHT; break;
         case 'A': k = K_A; break; case 'B': k = K_B; break; case 'X': k = K_X; break; case 'Y': k = K_Y; break;
         case 'l': k = K_L1; break; case 'r': k = K_R1; break; case '[': k = K_L2; break; case ']': k = K_R2; break;
-        case 'S': k = K_START; break; case 's': k = K_SELECT; break; case 'V': k = K_VOLUP; break; case 'v': k = K_VOLDN; break; case 'H': k = K_HOME; break; case 'P': k = K_POWER; break; case '#': shot_now = true; break;
+        case 'S': k = K_START; break; case 's': k = K_SELECT; break; case 'V': k = K_VOLUP; break; case 'v': k = K_VOLDN; break; case 'H': k = K_HOME; break; case 'M': k = K_MENU; break; case 'P': k = K_POWER; break; case '#': shot_now = true; break;
         case 'E': S.lang = 1 - S.lang; break; }
     if (k != K_NONE) handle_key(k);
 }
@@ -4460,6 +4462,7 @@ int main(int argc, char **argv) {
     A.lastVol = Sys_volume();
     Player_setAvOffset(S.av_offset_ms);
     A.usbCard = AudioRoute_usbCard(); A.nextUsbPoll = SDL_GetTicks() + 3000;
+    Net_init();        /* the IPv4 / IPv6 choice that worked with YouTube last time (2.8.8) */
     Ytdlp_init();      /* before the helpers start: a tested new yt-dlp is swapped in here */
     Yt_init();
     Ota_init();

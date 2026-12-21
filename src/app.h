@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define APP_NAME "NXT Retro Tube"
-#define APP_VERSION "2.8.7"
+#define APP_VERSION "2.8.8"
 #define ACC_SEND_HISTORY 1
 /* scanout.c: direct panel output (Smart Pro S, when SDL cannot open the panel) */
 bool Scanout_open(int *lw, int *lh);
@@ -463,6 +463,8 @@ const char *Subs_fontFor(const char *code, long *index);   /* NULL = app font */
 char *Innertube_get(const char *url, char *err, size_t en);
 char *Innertube_http(const char *url, const char *body, const char *headers, const char *ua, char *err, size_t en);
 char *Innertube_ping(const char *url, const char *headers, const char *ua, char *err, size_t en);
+/* net.c (2.8.8): IPv4 / IPv6 when YouTube refuses one of the device's addresses */
+int Net_mode(void); int Net_gen(void); const char *Net_label(int m); void Net_setMode(int m); void Net_save(void); void Net_init(void);
 char *Innertube_httpLong(const char *url, const char *body, const char *headers, const char *ua, int timeout_s, char *err, size_t en);
 /* extras.c (2.3.10) */
 typedef struct { double start, end; int cat; } SponsorSeg;

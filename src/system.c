@@ -48,6 +48,11 @@ static pthread_cond_t sv_cond = PTHREAD_COND_INITIALIZER;
 static int sv_level = -1, sv_want = -1; static bool sv_read;
 static char sv_card[8], sv_ctl[64];          /* "-c 1" or "", control name ("" = none found) */
 static int sv_top = 100;                     /* control percent at the firmware's 20/20 */
+/* no control by a known name (the 2026 firmware names them DAC, LINEOUTL, HPOUT Gain…): the playback
+ * controls with a level are kept as candidates, and the one that moves when the firmware level moves
+ * (volume keys) becomes the speaker control */
+#define SV_CAND 10
+static char sv_cname[SV_CAND][64], sv_ccard[SV_CAND][8]; static int sv_cpct[SV_CAND], sv_ncand, sv_lastj = -1;
 #define SV_JSON "/mnt/UDISK/system.json"
 static int sv_pct(const char *card, const char *ctl) {
     char cmd[160]; snprintf(cmd, sizeof(cmd), "amixer %s sget '%s' 2>/dev/null", card, ctl);
@@ -100,6 +105,19 @@ static void sv_detect(void) {
         for (int i = 0; i < nn && !sv_ctl[0]; i++)
             if (ci_has(names[i], "vol") && !ci_has(names[i], "adc") && !ci_has(names[i], "mic") && !ci_has(names[i], "capture") && sv_pct(card, names[i]) >= 0) {
                 snprintf(sv_card, sizeof(sv_card), "%s", card); snprintf(sv_ctl, sizeof(sv_ctl), "%s", names[i]); }
+        /* candidates for learning: playback controls that have a level (not ADC / mic / mode / swap switches) */
+        for (int i = 0; i < nn && !sv_ctl[0] && sv_ncand < SV_CAND; i++) {
+            const char *n = names[i];
+            if (ci_has(n, "adc") || ci_has(n, "mic") || ci_has(n, "capture") || ci_has(n, "mode") || ci_has(n, "swap") || ci_has(n, "loop")) continue;
+            bool dup = false; for (int k = 0; k < sv_ncand; k++) if (!strcmp(sv_cname[k], n)) dup = true;
+            if (dup) continue;
+            int v = sv_pct(card, n); if (v < 0) continue;
+            snprintf(sv_cname[sv_ncand], 64, "%s", n); snprintf(sv_ccard[sv_ncand], 8, "%s", card); sv_cpct[sv_ncand++] = v;
+        }
+    }
+    if (!sv_ctl[0] && sv_ncand) {
+        char c[600] = ""; for (int k = 0; k < sv_ncand; k++) { size_t l = strlen(c); snprintf(c + l, sizeof(c) - l, " '%s' %d%%", sv_cname[k], sv_cpct[k]); }
+        Log_msg("volume (Smart Pro S): no control by name; watching%s (the one that follows the volume keys is used)", c);
     }
     int j = sv_json();
     Log_msg("volume (Smart Pro S): mixer %s · controls %s · %s %s", sv_ctl[0] ? sv_ctl : "none found",
@@ -108,14 +126,39 @@ static void sv_detect(void) {
     if (j >= 0) Log_msg("volume (Smart Pro S): firmware level %d/20", j);
 }
 /* current level 0..20 from what is there; learns the control's top when the firmware level is known */
+static void sv_learn(int j) {
+    if (sv_ctl[0] || !sv_ncand || j < 0) return;
+    if (sv_lastj < 0 || j == sv_lastj) { sv_lastj = j; return; }
+    int best = -1, bestd = 0;
+    for (int k = 0; k < sv_ncand; k++) {
+        int v = sv_pct(sv_ccard[k], sv_cname[k]); if (v < 0) continue;
+        int d = v - sv_cpct[k];
+        if (d && (d > 0) == (j > sv_lastj) && abs(d) > abs(bestd)) { best = k; bestd = d; }
+        sv_cpct[k] = v;
+    }
+    sv_lastj = j;
+    if (best >= 0) {
+        snprintf(sv_ctl, sizeof(sv_ctl), "%s", sv_cname[best]); snprintf(sv_card, sizeof(sv_card), "%s", sv_ccard[best]);
+        Log_msg("volume (Smart Pro S): '%s' follows the volume keys (%d%% at %d/20): used as the speaker control", sv_ctl, sv_cpct[best], j);
+    }
+}
+/* level set from the app (Quick panel) while the firmware's saved level has not moved since */
+static int sv_applevel = -1, sv_appj = -1; static bool sv_top20;
 static int sv_measure(void) {
-    int pct = sv_ctl[0] ? sv_pct(sv_card, sv_ctl) : -1, j = sv_json();
-    if (pct >= 0 && j >= 10) {
-        int top = (pct * 20 + j / 2) / j; if (top < 10) top = 10; if (top > 100) top = 100;
-        if (top != sv_top && (top - sv_top > 2 || sv_top - top > 2)) { Log_msg("volume (Smart Pro S): firmware 20/20 = %d%% of '%s'", top, sv_ctl); sv_top = top; }
+    int j = sv_json();
+    sv_learn(j);
+    int pct = sv_ctl[0] ? sv_pct(sv_card, sv_ctl) : -1;
+    if (pct >= 0 && j >= 10 && sv_applevel < 0) {      /* the control's percent at the firmware's 20/20 */
+        int top = j == 20 ? pct : (pct * 20 + j / 2) / j; if (top < 10) top = 10; if (top > 100) top = 100;
+        if ((j == 20 || !sv_top20) && top != sv_top) { Log_msg("volume (Smart Pro S): firmware 20/20 = %d%% of '%s'", top, sv_ctl); sv_top = top; }
+        if (j == 20) sv_top20 = true;
+    }
+    if (j >= 0) {                                       /* the firmware's own number, as on its volume bar */
+        if (sv_applevel >= 0 && j == sv_appj) return sv_applevel;
+        sv_applevel = -1; return j;
     }
     if (pct >= 0) { int l = (pct * 20 + sv_top / 2) / sv_top; return l > 20 ? 20 : l; }
-    return j;
+    return -1;
 }
 static void *sv_worker(void *arg) {
     (void)arg;
@@ -133,6 +176,7 @@ static void *sv_worker(void *arg) {
             if (sv_ctl[0]) {
                 char cmd[192]; snprintf(cmd, sizeof(cmd), "amixer -q %s sset '%s' %d%% 2>/dev/null", sv_card, sv_ctl, (want * sv_top + 10) / 20);
                 if (system(cmd)) {}
+                sv_applevel = want; sv_appj = sv_json();
             } else Log_msg("volume (Smart Pro S): no mixer control found, the level can only be changed with the volume keys");
             int fd = open("/sys/class/speaker/mute", O_WRONLY | O_CLOEXEC); if (fd >= 0) { (void)!write(fd, want ? "0" : "1", 1); close(fd); }
         }

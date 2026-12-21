@@ -30,6 +30,7 @@ typedef struct {
     int count, start;
     bool newest, need_helper;
     bool skip_visionos;    /* the visionOS client already refused it (e.g. "made for kids") */
+    bool netprobe;         /* a retry over the other IP family (2.8.8): short client list */
     VideoList list;
     StreamInfo stream;
     char *big, *text;      /* K_FETCH: the URL and the body */
@@ -191,7 +192,8 @@ static char **build_env(void) {
     return env;
 }
 static void map_error(const char *last, char *error, size_t error_size) {
-    if (strstr(last, "Sign in to confirm")) snprintf(error, error_size, "YouTube yêu cầu xác minh (thử lại sau)");
+    if (strstr(last, "HTTP Error 403")) snprintf(error, error_size, "YouTube từ chối mạng này (403) · thử lại sau");
+    else if (strstr(last, "Sign in to confirm")) snprintf(error, error_size, "YouTube yêu cầu xác minh (thử lại sau)");
     else if (strstr(last, "Private video")) snprintf(error, error_size, "Video riêng tư");
     else if (strstr(last, "members-only") || strstr(last, "Join this channel")) snprintf(error, error_size, "Video chỉ dành cho hội viên kênh");
     else if (strstr(last, "age") && strstr(last, "confirm")) snprintf(error, error_size, "Video giới hạn độ tuổi");
@@ -209,6 +211,7 @@ static char *run_ytdlp(const char *const *extra, int timeout_s, char *error, siz
     snprintf(errpath, sizeof(errpath), "%s/ytdlp-last-error.txt", paths.cache);
     const char *argv[48]; int a = 0;
     argv[a++] = "yt-dlp"; argv[a++] = "--ignore-config"; argv[a++] = "--no-warnings"; argv[a++] = "--no-progress";
+    if (Net_mode()) argv[a++] = Net_mode() == 4 ? "--force-ipv4" : "--force-ipv6";
     argv[a++] = "--socket-timeout"; argv[a++] = "15";
     argv[a++] = "--js-runtimes"; argv[a++] = deno;
     for (int i = 0; extra[i] && a < 46; i++) argv[a++] = extra[i];
@@ -262,7 +265,7 @@ static char *run_ytdlp(const char *const *extra, int timeout_s, char *error, siz
 /* ---------- resident helper (yt-dlp plugin "nxttube:serve") ----------
  * Python + yt-dlp start once and stay warm; each request is one JSON line. */
 #define NSERVERS 2
-typedef struct { pid_t pid; int in, out; char *buf; size_t len, cap; int failures; } Server;
+typedef struct { pid_t pid; int in, out; char *buf; size_t len, cap; int failures; int gen; char last_err[320]; } Server;
 static Server servers[NSERVERS];
 static bool helper_disabled;
 
@@ -311,8 +314,11 @@ static bool server_start(Server *sv, int index) {
     snprintf(deno, sizeof(deno), "deno:%s/deno", paths.bin);
     snprintf(plugins, sizeof(plugins), "%s/yt-dlp-plugins", paths.bin);
     snprintf(errpath, sizeof(errpath), "%s/ytdlp-helper-%d.txt", paths.cache, index);
+    int fam = Net_mode();
     const char *argv[] = {"yt-dlp", "--ignore-config", "--quiet", "--no-warnings", "--no-progress", "--socket-timeout", "15",
-                          "--js-runtimes", deno, "--plugin-dirs", plugins, "nxttube:serve", NULL};
+                          "--js-runtimes", deno, "--plugin-dirs", plugins, fam == 4 ? "--force-ipv4" : fam == 6 ? "--force-ipv6" : "nxttube:serve",
+                          fam ? "nxttube:serve" : NULL, NULL};
+    sv->gen = Net_gen();
     int in[2], out[2];
     if (pipe2(in, O_CLOEXEC)) return false;
     if (pipe2(out, O_CLOEXEC)) { close(in[0]); close(in[1]); return false; }
@@ -336,6 +342,8 @@ static bool server_start(Server *sv, int index) {
 }
 /* Sends a request; returns the parsed reply root (caller frees) or NULL. */
 static JSON_Value *server_call(Server *sv, int index, JSON_Value *req, int timeout_s, char *error, size_t error_size) {
+    sv->last_err[0] = 0;
+    if (sv->pid > 0 && sv->gen != Net_gen()) { Log_msg("helper %d: network changed to %s, restarting", index, Net_label(Net_mode())); server_stop(sv); }
     if (sv->pid <= 0 && !server_start(sv, index)) {
         if (++sv->failures >= 2) { helper_disabled = true; Log_msg("helper disabled, using one-shot yt-dlp"); }
         snprintf(error, error_size, "Không khởi động được yt-dlp");
@@ -373,6 +381,7 @@ static JSON_Value *server_call(Server *sv, int index, JSON_Value *req, int timeo
     if (!o) { json_value_free(root); snprintf(error, error_size, "Trả lời lạ từ yt-dlp"); return NULL; }
     if (json_object_get_boolean(o, "ok") != 1) {
         const char *e = json_object_get_string(o, "error");
+        snprintf(sv->last_err, sizeof(sv->last_err), "%s", e ? e : "");
         map_error(e ? e : "", error, error_size);
         Log_msg("helper error: %.300s", e ? e : "?");
         const char *op = json_object_get_string(json_value_get_object(req), "op");
@@ -748,6 +757,36 @@ static bool do_list(int w, const Job *job, VideoList *list, char *error, size_t 
     return ok;
 }
 char *Innertube_player(const char *video_id, char *err, size_t en);
+static bool do_resolve(int w, const Job *job, StreamInfo *stream, char *error, size_t es);
+/* ---------- YouTube refusing this address (2.8.8) ----------
+ * A video the person opened came back refused by every client: 403 on the player API, the bot
+ * check, or no playable format. The same video is asked again over the device's other IP family
+ * (IPv4 only, then IPv6 only); the one that answers is kept (also for the next start). If neither
+ * does, the system's choice comes back and the next try waits 10 minutes. */
+static Uint32 net_retry_at;
+static bool net_refused(const char *e) {
+    return e && (strstr(e, "HTTP Error 403") || strstr(e, "Sign in to confirm") || strstr(e, "not a bot") ||
+                 strstr(e, "No playable formats") || strstr(e, "LOGIN_REQUIRED"));
+}
+static bool net_probe(int w, Job *copy, StreamInfo *stream, char *error, size_t es) {
+    int was = Net_mode(), order[3] = {4, 6, 0};
+    Log_msg("network: YouTube refused %s over %s (%.160s): trying the other IP family", copy->arg, Net_label(was), servers[w].last_err);
+    copy->netprobe = true;
+    for (int i = 0; i < 3; i++) {
+        int m = order[i]; if (m == was) continue;
+        Net_setMode(m);
+        StreamInfo_free(stream); memset(stream, 0, sizeof(*stream)); error[0] = 0;
+        Uint32 t0 = SDL_GetTicks();
+        bool ok = do_resolve(w, copy, stream, error, es);
+        Log_msg("network: %s over %s in %.1fs%s%.160s", ok ? "answered" : "refused too", Net_label(m), (SDL_GetTicks() - t0) / 1000.0, ok ? "" : ": ", ok ? "" : servers[w].last_err);
+        if (ok) { Net_save(); return true; }
+    }
+    Net_setMode(was);
+    StreamInfo_free(stream); memset(stream, 0, sizeof(*stream));
+    net_retry_at = SDL_GetTicks() + 10 * 60000u;
+    if (!*error) snprintf(error, es, "YouTube từ chối mạng này · thử lại sau");
+    return false;
+}
 static bool do_resolve(int w, const Job *job, StreamInfo *stream, char *error, size_t es) {
     if (!helper_disabled) {
         JSON_Value *req = json_value_init_object(); JSON_Object *r = json_value_get_object(req);
@@ -763,10 +802,16 @@ static bool do_resolve(int w, const Job *job, StreamInfo *stream, char *error, s
         char best[24]; pthread_mutex_lock(&lock); scopy(best, sizeof(best), kids_best); pthread_mutex_unlock(&lock);
         if (!job->skip_visionos) json_array_append_string(ca, "visionos");
         json_array_append_string(ca, "default");
-        if (best[0] && strcmp(best, "default")) json_array_append_string(ca, best);
-        for (int i = 0; i < 3; i++) if (strcmp(best, JS_CLIENTS[i])) json_array_append_string(ca, JS_CLIENTS[i]);
-        if (!job->skip_visionos) json_array_append_string(ca, "visionos-page");
-        json_object_set_number(r, "budget", job->priority ? 45 : 30);
+        /* 2.8.8: when the token-less player clients are refused, Safari's web client still lists
+         * HLS formats (no PO token needed for those) and TV "simply" asks a different way */
+        json_array_append_string(ca, "web_safari");
+        if (!job->netprobe) {
+            if (best[0] && strcmp(best, "default") && strcmp(best, "web_safari")) json_array_append_string(ca, best);
+            json_array_append_string(ca, "tv_simply");
+            for (int i = 0; i < 3; i++) if (strcmp(best, JS_CLIENTS[i])) json_array_append_string(ca, JS_CLIENTS[i]);
+            if (!job->skip_visionos) json_array_append_string(ca, "visionos-page");
+        }
+        json_object_set_number(r, "budget", job->netprobe ? 20 : job->priority ? 45 : 30);
         json_object_set_value(r, "clients", cl);
         Uint32 t0 = SDL_GetTicks();
         JSON_Value *root = server_call(&servers[w], w, req, 75, error, es);   /* JS clients are slow on the A133; the helper keeps to its budget */
@@ -860,6 +905,8 @@ static void *work(void *arg) {
             if (!ok && !*error) snprintf(error, sizeof(error), "no subtitles");
         } else if (copy.kind == K_RESOLVE) {
             ok = do_resolve(w, &copy, &stream, error, sizeof(error));
+            if (!ok && !bg && !helper_disabled && net_refused(servers[w].last_err) && (Sint32)(SDL_GetTicks() - net_retry_at) >= 0)
+                ok = net_probe(w, &copy, &stream, error, sizeof(error));
             Log_msg("resolve %s %s in %.1fs (%s): %d video formats, audio %s, hls %s", copy.arg, ok ? "ok" : "failed", (SDL_GetTicks() - t0) / 1000.0, bg ? "prefetch" : "now", stream.nvideo, stream.audio.url ? stream.audio.codec : "-", stream.hls ? "yes" : "no");
             if (ok) {
                 pthread_mutex_lock(&lock);

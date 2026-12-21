@@ -27,6 +27,33 @@ def _reply(obj):
         view = view[n:]
 
 
+class _WarnLog:
+    """yt-dlp logger that keeps the warnings (--no-warnings hides them from the screen, not from a logger),
+    so an empty answer can say why: bot check, JS challenge not solved, PO token..."""
+    def __init__(self):
+        self.lines = []
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        self.lines.append(str(msg))
+
+    def error(self, msg):
+        self.lines.append(str(msg))
+
+    def reason(self):
+        keys = ('Sign in', 'bot', 'challenge', 'JavaScript', 'JS runtime', 'deno', 'Deno', 'PO Token', 'po_token',
+                'formats', 'unavailable', 'Requested format', 'HTTP Error', 'nsig', 'signature')
+        hits = [l for l in self.lines if any(k in l for k in keys)] or self.lines
+        if not hits:
+            return ''
+        return re.sub(r'\s+', ' ', re.sub(r'^(WARNING|ERROR):\s*', '', hits[-1]))[:220]
+
+
 class NxtTubeServerIE(InfoExtractor):
     IE_NAME = 'nxttube'
     IE_DESC = False
@@ -64,15 +91,18 @@ class NxtTubeServerIE(InfoExtractor):
                 # that visionOS refuses; they need the JS player, solved with Deno
                 args = {'youtube': {'player_client': [client]}}
             t0 = time.time()
+            warn = _WarnLog()
             try:
                 info = self._run(ydl, url, {'extractor_args': args, 'noplaylist': True, 'extract_flat': False,
-                                           'format': 'bv*+ba/b', 'ignore_no_formats_error': True})
+                                           'format': 'bv*+ba/b', 'ignore_no_formats_error': True, 'logger': warn})
             except Exception as e:  # try the next client
                 last = e
                 sys.stderr.write('client %s failed after %.1fs: %s\n' % (client, time.time() - t0, e))
                 continue
             formats = [f for f in info.get('formats') or [] if f.get('url')]
             sys.stderr.write('client %s: %d formats in %.1fs\n' % (client, len(formats), time.time() - t0))
+            for line in warn.lines[-6:]:
+                sys.stderr.write('  %s\n' % line[:300])
             if formats:
                 out = {k: info.get(k) for k in INFO_KEYS if info.get(k) is not None}
                 if out.get('description'):
@@ -81,7 +111,8 @@ class NxtTubeServerIE(InfoExtractor):
                 out['nxt_captions'] = self._captions(info)
                 out['nxt_client'] = client
                 return out
-            last = ExtractorError(info.get('_nxt_error') or 'No playable formats', expected=True)
+            why = warn.reason()
+            last = ExtractorError((info.get('_nxt_error') or 'No playable formats') + (' · ' + why if why else ''), expected=True)
         raise last or ExtractorError('No playable formats', expected=True)
 
     @staticmethod
