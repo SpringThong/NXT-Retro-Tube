@@ -766,7 +766,9 @@ static void ping(const char *base_url, const char *extra) {
     snprintf(kv, sizeof(kv), "%s", extra);         /* "&a=1&b=2": each one replaces what the URL had */
     for (char *t = strtok(kv, "&"); t; t = strtok(NULL, "&")) { char *eq = strchr(t, '='); if (!eq) continue; *eq = 0; set_q(url, sizeof(url), t, eq + 1); }
     char h[2600]; snprintf(h, sizeof(h), "%sOrigin: https://www.youtube.com\r\nReferer: https://www.youtube.com/tv\r\n", auth);
-    char *r = Innertube_http(url, NULL, h, w_samsung ? SAMSUNG_UA : TV_UA, err, sizeof(err));
+    /* exactly once: the report answers "204 No Content", which the general HTTP helper took for a failure
+     * and sent again without the certificate check, so every report reached YouTube twice (2.4.1-2.8.3) */
+    char *r = Innertube_ping(url, h, w_samsung ? SAMSUNG_UA : TV_UA, err, sizeof(err));
     if (!r && err[0] && !strstr(err, "204") && !strstr(err, "empty reply")) Log_msg("account ping: %s", err);
     free(r);
 }

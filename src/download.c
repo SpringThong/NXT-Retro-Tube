@@ -26,7 +26,8 @@ static int run(const char *format, const char *out, bool fast) {
     snprintf(exe, sizeof(exe), "%s/yt-dlp-runtime/yt-dlp", paths.bin);
     snprintf(deno, sizeof(deno), "deno:%s/deno", paths.bin);
     snprintf(url, sizeof(url), "https://www.youtube.com/watch?v=%s", current.id);
-    const char *argv[] = {"yt-dlp", "--ignore-config", "--no-warnings", "--no-progress", "--js-runtimes", deno, "--no-playlist",
+    const char *fam = Net_mode() == 4 ? "--force-ipv4" : Net_mode() == 6 ? "--force-ipv6" : "--no-playlist";   /* 2.8.8 */
+    const char *argv[] = {"yt-dlp", "--ignore-config", "--no-warnings", "--no-progress", "--js-runtimes", deno, "--no-playlist", fam,
                           "-f", format, "-o", out, "--no-part", "--force-overwrites", "--socket-timeout", "20", url,
                           fast ? "--extractor-args" : NULL, "youtube:player_client=visionos;player_skip=webpage,configs", NULL};
     const char *op = getenv("PATH");
