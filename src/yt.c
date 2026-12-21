@@ -789,6 +789,7 @@ static bool net_probe(int w, Job *copy, StreamInfo *stream, char *error, size_t 
     return false;
 }
 static bool do_resolve(int w, const Job *job, StreamInfo *stream, char *error, size_t es) {
+    Innertube_visitorCheck();     /* a refused visitor id is replaced before yt-dlp is handed it (2.8.9) */
     if (!helper_disabled) {
         JSON_Value *req = json_value_init_object(); JSON_Object *r = json_value_get_object(req);
         json_object_set_string(r, "op", "resolve");
@@ -1032,6 +1033,14 @@ void Yt_quit(void) {
     pthread_mutex_lock(&lock); running = false; pthread_cond_broadcast(&wake); pthread_mutex_unlock(&lock);
     for (int i = 0; i < NSERVERS; i++) pthread_join(workers[i], NULL);
     for (int i = 0; i < NFAST; i++) pthread_join(fast[i], NULL);
+}
+/* 2.8.9: links fetched ahead with a visitor id YouTube now refuses would fail one by one: drop them */
+void Yt_forgetDirect(void) {
+    int n = 0;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < CACHE_N; i++) if (cache[i].fetched_at && cache[i].direct) { StreamInfo_free(&cache[i]); memset(&cache[i], 0, sizeof(cache[i])); n++; }
+    pthread_mutex_unlock(&lock);
+    if (n) Log_msg("dropped %d links fetched ahead with the refused visitor id", n);
 }
 bool Yt_hasStream(const char *id) {
     bool ok = false;

@@ -5,6 +5,7 @@
  * falls back to yt-dlp.
  * SPDX-License-Identifier: GPL-3.0-only */
 #include "app.h"
+#include <ctype.h>
 #include "parson.h"
 #include <libavformat/avformat.h>
 #include <libavutil/opt.h>
@@ -163,6 +164,27 @@ static void visitor_set(const char *v) {
     pthread_mutex_unlock(&vlock);
 }
 const char *Innertube_visitor(void) { static char v[512]; char w[48]; visitor_copy(v, sizeof(v), w, sizeof(w)); return v; }
+/* 2.8.9: YouTube blocks some anonymous visitor ids: links made with them answer 403. When that is
+ * seen, the next request first takes a fresh id from a 2 KB answer (sw.js_data, no cookie, so YouTube
+ * cannot hand back the same one); the home page (1 MB) only if that fails. */
+static volatile int visitor_stale;
+void Innertube_visitorRefused(void) { __atomic_store_n(&visitor_stale, 1, __ATOMIC_RELAXED); }
+void Innertube_visitorCheck(void) {
+    if (!__atomic_exchange_n(&visitor_stale, 0, __ATOMIC_RELAXED)) return;
+    char err[160] = "", url[256]; snprintf(url, sizeof(url), "%s/sw.js_data", base_url());
+    Uint32 t0 = SDL_GetTicks();
+    char *text = http_any(url, NULL, "Accept-Language: en-US,en;q=0.8\r\n", CHROME_UA, err, sizeof(err));
+    char v[512] = "";
+    for (char *p = text ? strstr(text, "\"Cg") : NULL; p && !v[0]; p = strstr(p + 1, "\"Cg")) {
+        size_t n = 1;
+        while (n < 500 && (isalnum((unsigned char)p[n]) || strchr("_%=-", p[n]))) n++;
+        if (p[n] == '"' && n - 1 >= 20) snprintf(v, sizeof(v), "%.*s", (int)(n - 1), p + 1);
+    }
+    free(text);
+    char old[24]; pthread_mutex_lock(&vlock); snprintf(old, sizeof(old), "%.20s", visitor); pthread_mutex_unlock(&vlock);
+    if (v[0]) { visitor_set(v); Log_msg("visitor id refused by YouTube (%s…): new one in %.2fs", old, (SDL_GetTicks() - t0) / 1000.0); }
+    else { Log_msg("visitor id refused: no new one from sw.js_data (%s), reloading the page", err[0] ? err : "not found"); Innertube_warmup(true); }
+}
 
 /* 'video/mp4; codecs="avc1.4d401f"' -> kind "video", codec "avc1.4d401f" */
 static void mime_parts(const char *mime, char *kind, size_t kn, char *codec, size_t cn) {
@@ -298,6 +320,7 @@ static JSON_Value *player_ok(const PlayerClient *c, const char *video_id, char *
 static char *player_shape(JSON_Value *root, const PlayerClient *c, const char *video_id, char *err, size_t en);
 /* Returns a yt-dlp-shaped info JSON (malloc'd) or NULL with err set. */
 char *Innertube_player(const char *video_id, char *err, size_t en) {
+    Innertube_visitorCheck();
     char status[32] = "", e1[200] = "";
     bool kids = kids_known(video_id);
     const PlayerClient *c = kids ? &IOS_PRODUCER : &VISIONOS;

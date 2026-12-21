@@ -4076,6 +4076,7 @@ static void stream_retry(void) {
     if (st.state != PS_ERROR || !strcmp(tried, A.cur.id)) return;
     snprintf(tried, sizeof(tried), "%s", A.cur.id);
     Log_msg("stream %s refused (%s): asking yt-dlp for new links", A.cur.id, st.error);
+    if (strstr(st.error, "403")) { Innertube_visitorRefused(); Yt_forgetDirect(); }   /* links of a blocked visitor id: a fresh id first (2.8.9) */
     Player_close(); A.streamReady = false; A.watchErr[0] = 0;
     A.resolveJob = Yt_resolveHelper(A.cur.id); A.resolveSince = SDL_GetTicks();
 }

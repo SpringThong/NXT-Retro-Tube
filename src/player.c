@@ -811,8 +811,10 @@ static void *opener(void *u) {
         r = rv < 0 ? rv : ra;
         if (r < 0) Log_msg("parallel open: video %d audio %d", rv, ra);
     }
-    /* still refused (403) right after the links were made: the same wait, a few times (6 s in all) */
-    if (r != AVERROR_HTTP_FORBIDDEN || attempt >= 3 || atomic_load(&P.quit) || s->local_video || s->local_audio) break;
+    /* still refused (403) right after TV links were made: the same wait, a few times (6 s in all).
+     * Other links refused with 403 stay refused (a blocked visitor id, 2.8.9): no waiting, the app
+     * asks for new links at once */
+    if (r != AVERROR_HTTP_FORBIDDEN || attempt >= 3 || s->available_at <= 0 || atomic_load(&P.quit) || s->local_video || s->local_audio) break;
     Log_msg("open: 403 from the video server, trying again in %d s", attempt + 1);
     for (int i = 0; i < 2; i++) close_demux(&P.dx[i]);
     for (int i = 0; i < (attempt + 1) * 10 && !atomic_load(&P.quit); i++) av_usleep(100000);
