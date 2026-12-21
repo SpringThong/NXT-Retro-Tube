@@ -19,6 +19,7 @@
 #include <libavutil/imgutils.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/time.h>
+#include <time.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -775,6 +776,16 @@ static void *opener(void *u) {
     const PlayerSource *s = &P.src;
     int r = 0;
     double t0 = SDL_GetTicks() / 1000.0;
+    /* 2.8.8: links from YouTube's TV clients answer 403 for a few seconds (the length of a pre-roll ad):
+     * yt-dlp says until when (available_at); wait for that instead of failing at once */
+    if (s->available_at > 0 && !s->local_video && !s->local_audio) {
+        double wait = s->available_at - (double)time(NULL) + 0.5;
+        if (wait > 0 && wait < 30) {
+            Log_msg("open: the server allows these links in %.1fs, waiting", wait);
+            for (int i = 0; i < (int)(wait * 10) && !atomic_load(&P.quit); i++) av_usleep(100000);
+        }
+    }
+    for (int attempt = 0; ; attempt++) {
     if (s->local_video || s->local_audio) {
         if (s->local_video && !s->audio_only) r = open_demux(&P.dx[0], s->local_video, 0, false, true);
         if (r >= 0 && s->local_audio) r = open_demux(&P.dx[1], s->local_audio, 0, false, true);
@@ -799,6 +810,13 @@ static void *opener(void *u) {
         if (tv > 2.0 || ta > 2.0) Log_msg("slow open: sound ready after %.2fs, picture after %.2fs (%s)", ta, tv, tv > ta + 1 ? "the video server answered late" : "both slow: network");
         r = rv < 0 ? rv : ra;
         if (r < 0) Log_msg("parallel open: video %d audio %d", rv, ra);
+    }
+    /* still refused (403) right after the links were made: the same wait, a few times (6 s in all) */
+    if (r != AVERROR_HTTP_FORBIDDEN || attempt >= 3 || atomic_load(&P.quit) || s->local_video || s->local_audio) break;
+    Log_msg("open: 403 from the video server, trying again in %d s", attempt + 1);
+    for (int i = 0; i < 2; i++) close_demux(&P.dx[i]);
+    for (int i = 0; i < (attempt + 1) * 10 && !atomic_load(&P.quit); i++) av_usleep(100000);
+    r = 0;
     }
     if (atomic_load(&P.quit)) return NULL;
     /* choose one video and one audio stream across the inputs */

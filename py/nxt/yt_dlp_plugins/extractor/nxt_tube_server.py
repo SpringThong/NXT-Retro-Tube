@@ -13,7 +13,7 @@ from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.utils import ExtractorError
 
 FORMAT_KEYS = ('format_id', 'url', 'protocol', 'vcodec', 'acodec', 'height', 'width', 'fps', 'tbr', 'abr',
-               'filesize', 'filesize_approx', 'format_note', 'language', 'http_headers', 'ext')
+               'filesize', 'filesize_approx', 'format_note', 'language', 'http_headers', 'ext', 'available_at')
 ENTRY_KEYS = ('id', 'title', 'channel', 'uploader', 'channel_id', 'uploader_id', 'duration', 'view_count',
               'live_status', 'is_live', '_type', 'ie_key')
 INFO_KEYS = ENTRY_KEYS + ('like_count', 'upload_date', 'description', 'http_headers')

@@ -410,7 +410,8 @@ static void start_player(double start, bool keep_position) {
             src.video_url = f->url; src.video_size = f->size; src.video_height = f->height; src.video_fps = f->fps; src.video_codec = f->codec; src.video_kbps = f->tbr;
             src.audio_url = s->audio.url; src.audio_size = s->audio.size;
             src.audio_only = audio_only;
-        } else if (s->muxed.url) { src.muxed_url = s->muxed.url; src.video_height = s->muxed.height; }
+            src.available_at = f->available_at > s->audio.available_at ? f->available_at : s->audio.available_at;
+        } else if (s->muxed.url) { src.muxed_url = s->muxed.url; src.video_height = s->muxed.height; src.available_at = s->muxed.available_at; }
         else if (s->audio.url) { src.audio_url = s->audio.url; src.audio_size = s->audio.size; src.audio_only = true; }
         else { snprintf(A.watchErr, sizeof(A.watchErr), "%s", T("Video không có luồng phát được")); return; }
     }

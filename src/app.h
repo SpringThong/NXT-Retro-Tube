@@ -109,6 +109,7 @@ typedef struct {
     double tbr;
     char codec[16];
     char *url;
+    double available_at;      /* unix seconds: YouTube refuses the URL (403) before this (TV clients, 2.8.8) */
 } StreamFormat;
 
 #define MAX_FORMATS 12
@@ -207,6 +208,7 @@ typedef struct {
     double start;
     const char *local_video, *local_audio;  /* downloaded files */
     double duration_hint;
+    double available_at;      /* unix seconds: wait until then before opening (0 = at once) */
 } PlayerSource;
 
 bool Player_init(int audio_mode);

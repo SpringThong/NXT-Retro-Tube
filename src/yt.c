@@ -452,6 +452,7 @@ static void set_format(StreamFormat *f, JSON_Object *o) {
     f->height = (int)json_object_get_number(o, "height");
     f->fps = (int)json_object_get_number(o, "fps");
     f->tbr = json_object_get_number(o, "tbr");
+    f->available_at = json_object_get_number(o, "available_at");
     f->size = (long long)json_object_get_number(o, "filesize");
     if (!f->size) f->size = (long long)json_object_get_number(o, "filesize_approx");
     f->itag = atoi(json_object_get_string(o, "format_id") ? json_object_get_string(o, "format_id") : "0");
