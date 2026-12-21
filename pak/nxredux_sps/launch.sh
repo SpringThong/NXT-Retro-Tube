@@ -1,5 +1,5 @@
 #!/bin/sh
-# NXT Retro Tube 2.8.6 — by Nguyễn Xuân Thông — NX Redux (TrimUI Smart Pro S, tg5050)
+# NXT Retro Tube 2.8.8 — by Nguyễn Xuân Thông — NX Redux (TrimUI Smart Pro S, tg5050)
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cd "$DIR" || exit 1
 DATA="${SHARED_USERDATA_PATH:-$DIR/data}/nxt-retro-tube"
